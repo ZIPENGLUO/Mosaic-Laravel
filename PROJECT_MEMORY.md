@@ -3,6 +3,9 @@
 > 最后更新：**阶段 4 流水接口完成**（CRUD + 筛选 + 分页 + 批量删除，19 个用例实测通过）；成员模型已重构为账本级
 > 用途：记录项目全貌、进度、决策与待办，供后续开发/答辩参考
 
+> 前端同步检查：2026-10-08，`D:\win\MosaicwithAi` 已快进拉取到 `1147315`（账本成员适配）。确认登录/注册、账本/成员、分类/账户选择已对接；Bills/Home/Calendar/Analytics 流水数据仍待对接。本轮仅检查代码与更新文档，未重新运行构建或接口测试。
+> 工程状态：前端新增 `.gitignore`，停止跟踪 node_modules、dist、浏览器测试缓存和 TS 构建缓存；统一使用 npm 的 package-lock.json。拉取前的 Vite 缓存改动保留在 `before-frontend-pull-vite-cache` stash 中，个人 `.code-workspace` 文件保留。
+
 ---
 
 ## 维护约定（每次较大改动后必做）
@@ -221,7 +224,7 @@ c142345  docs: 补齐项目记忆（阶段3已完成项/关键决策/踩坑/编�
 ### 现状
 - 全局状态 `src/stores/ledger.ts`：一个用户可有多个账本，**切换账本是全局的** → 几乎所有接口都要带 `ledger_id`
 - ⚠️ 本节"纯静态、零 API"是**重构前**的描述；实际进度见第 0 节与第 7 节（登录/注册/账本/成员/分类树已接后端）
-- 注意：真正带登录逻辑的是另一个前端 `Mosaic-Frontend`（配 Node 后端用的），毕设主线前端是 `MosaicwithAi`
+- 毕设主线前端是 `MosaicwithAi`，现已实现真实登录和注册；`Mosaic-Frontend` 为历史学习项目。
 
 ### 页面与数据需求
 
@@ -371,8 +374,8 @@ c9ad67b  多语言基础：zh_CN 语言包 + SetLocale 中间件（Accept-Langua
 > 成员权限要点：`LedgerMember` 的角色 `owner`/`admin`/`member`；**账本所有者必定有一条 `role=owner` 成员行**（新建账本时自动写入）；
 > 改/删别人的流水允许"自己记的 + 账本所有者 + 角色为 owner/admin 的成员"，**管理员不能删账本**。
 > 账户接口要点：`auth()->user()->accounts()->find($id)` 天然只能找到自己的账户（越权 id → 404）；`transactions.account_id` 为 `ON DELETE SET NULL`，删账户不毁记账历史。
-> 分类接口要点：路由嵌套 `/ledgers/{id}/categories`；`$ledger->categories()->find($categoryId)` 天然隔离**跨账本**访问（用账本1 的路径访问账本4 的分类 → 404）；`index` 用 `findViewableLedger`（家庭成员可读）、写操作用 `findOwnedLedger`（仅所有者）。
-> 尚未完成：**家庭成员管理**。
+> 分类接口要点：`GET /api/categories` 返回公共两级分类树，不属于账本，不提供用户分类写接口。
+> 成员列表已改为 `GET /api/ledgers/{id}/members`；邀请、角色管理等协同功能仍待后续阶段完成。
 
 ---
 
@@ -390,7 +393,7 @@ c9ad67b  多语言基础：zh_CN 语言包 + SetLocale 中间件（Accept-Langua
 | 7 | 家庭协同（邀请/额度/分摊/动态流） | ⬜ |
 | 8 | 设置（资料/薪资/偏好） | ⬜ |
 | 9 | 导出（Excel/CSV、PDF 报告） | ⬜ |
-| 10 | 前端逐页对接（含接入 JWT） | ⬜ |
+| 10 | 前端逐页对接（含接入 JWT） | 🟡 登录/注册、账本/成员、分类/账户选择已完成；流水及统计页面待对接 |
 | 11 | 测试 + 答辩材料（Feature test、API 文档、ER 图） | ⬜ |
 
 ### 待补迁移（对应第 6 节前端需求）
