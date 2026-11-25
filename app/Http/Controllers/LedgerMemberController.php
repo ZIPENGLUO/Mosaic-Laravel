@@ -35,7 +35,7 @@ class LedgerMemberController extends Controller
         }
 
         $members = $ledger->members()
-            ->with('user:id,name')
+            ->with('user:id,name,avatar')
             ->orderByRaw("FIELD(role, 'owner', 'admin', 'member')")
             ->orderBy('id')
             ->get();

@@ -12,3 +12,5 @@ require __DIR__ . '/api/ledgermember.php';
 require __DIR__ . '/api/account.php';
 require __DIR__ . '/api/category.php';
 require __DIR__ . '/api/transaction.php';
+require __DIR__ . '/api/invitation.php';
+require __DIR__ . '/api/dashboard.php';
