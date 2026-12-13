@@ -1,5 +1,49 @@
 # Mosaic 家庭财务系统 — 项目记忆
 
+## 2026-12-13 邮箱验证码登录全链路接入
+
+- 后端新增基于 Laravel `Cache` + SMTP 的邮箱验证码登录（无额外数据表）：
+  - `app/Mail/EmailLoginCodeMail.php` + `resources/views/emails/login-code.blade.php`：发送 6 位数字登录验证码（5 分钟有效）。
+  - `routes/api/auth.php`、`RouteServiceProvider.php` & `AuthController.php`：
+    - `POST /api/auth/email-code/send`（独立限流 `email-code-send` 10次/分 + 同邮箱 60 秒冷却防刷、`Hash::make` 缓存存储验证码哈希）。
+    - `POST /api/auth/login-by-code`（独立限流 `email-code-login` 20次/分 + 连续错 5 次自动失效 + 验证成功一次性清除缓存 + 未注册邮箱自动注册并签发 JWT）。
+- 前端接入：
+  - `src/api/auth.ts`、`src/stores/auth.ts` 新增 `sendEmailCode` / `loginByCode`。
+  - `src/views/Login.vue` 将「邮箱验证码登录」占位页替换为完整表单，支持 60 秒倒计时、错误与成功反馈、自动注册登录跳转。
+
+## 2026-12-13 阶段 6：OCR + 大模型智能票据识别与真实凭证全链路闭环
+
+- 新增增量迁移 `2026_12_13_000001_add_file_hash_to_attachments_table`：为 `attachments` 表补充 `file_hash`（64 位 SHA-256）及 `(ledger_id, file_hash)` 联合索引，支撑同账本票据去重。
+- 后端 OCR + PII 脱敏 + 大模型流水线（支持 ModelScope `Qwen/Qwen4-35B-A3B` 与 `AI_API_KEYS` 多 Key / 备选服务商自动故障转移）：
+  - 配置：`config/ai.php`、`.env`（密钥仅存本地 `.env`，`.env.example` 仅留空占位符）、`AppServiceProvider` 绑定 `OcrServiceInterface -> VisionLlmOcrService`。
+  - 服务：`app/Services/Ai/OpenAiCompatibleClient.php`、`app/Services/Ocr/VisionLlmOcrService.php`、`ReceiptRedactor.php`（本地屏蔽手机号/身份证/16-19 位银行卡号/邮箱）、`LlmReceiptParser.php`（强制约束真实叶子分类）、`ReceiptParsePipeline.php`（失败兜底保留 `raw_ocr`）。
+  - 控制器与路由（`OcrController`、`routes/api/ocr.php`）：
+    - `GET /api/ledgers/{id}/ocr/drafts`
+    - `POST /api/ledgers/{id}/ocr/upload`（`getimagesizefromstring >= 100x100` 校验 + SHA-256 `409` 去重，支持 `force=1` 强制重识别）
+    - `POST /api/ledgers/{id}/ocr/{attachmentId}/reparse`
+    - `POST /api/ledgers/{id}/ocr/{attachmentId}/confirm`（行锁原子写入 `transactions(source=ocr)` 并回写 `attachments.transaction_id`）
+    - `DELETE /api/ledgers/{id}/ocr/{attachmentId}`
+    - `GET /api/ledgers/{id}/attachments/{attachmentId}/file`（鉴权返回二进制流）
+  - 同步增强 `TransactionController@index/@show` 预加载 `attachments`，供流水明细展示凭证角标与原图预览。
+- 前端全链路对接：
+  - `src/utils/pdfToImage.ts`：基于 `pdfjs-dist` 在客户端计算原始文件 SHA-256，并将 PDF 电子发票首页渲染为白底高清 PNG 上传。
+  - `src/api/ocr.ts` + `src/api/client.ts`（新增 `upload`/`blob` 方法，OCR 上传超时 75s）。
+  - `src/views/OCR.vue`：完全替换为真实接口（草稿队列、Blob URL 鉴权原图预览、PII 脱敏核验摘要、409 重复票据交互与强制重识别、失败兜底手动编辑、真实二级分类/个人账户核对入账）。
+  - `src/views/Bills.vue` & `src/api/transaction.ts`：列表展示真实 `OCR票据`/`凭证附件` 标签，详情弹窗通过 Blob URL 安全预览绑定原图。
+
+## 2026-11-25 财务日历、统计分析与流水编辑全链路对接
+
+- 新增 JWT 保护聚合接口（均校验账本成员权限，自动排除软删除流水）：
+  - `GET /api/ledgers/{id}/calendar?month=YYYY-MM`（`CalendarController@show`）：返回当月汇总、按日收支字典、当日流水详情（含 `creator.avatar`）以及 `available_months`。
+  - `GET /api/ledgers/{id}/analytics?dimension=month|quarter|year&year=YYYY&member_id=...`（`AnalyticsController@show`）：返回 `available_years`、KPI 指标（月均支出、储蓄率、最大分类、累计收入）、月/季/年复合趋势数组、一级分类支出占比，以及全员支出分工与 Top 3 分类。
+- 增强 `DashboardController@show`（补充 `today` 今日笔数与收支汇总）和 `TransactionController`（返回 `creator.avatar`）。
+- 前端同步完成：
+  - `Calendar.vue` 对接真实月历接口，支持跨年跨月切换、空月一键跳转到有流水月份，快速记账与新增记账弹窗直接写入真实流水。
+  - `Analytics.vue` 对接真实统计接口，支持年份切换、按成员筛选及真实成员分工展示；AI 规划与 PDF 导出明确标注演示/规划中。
+  - `Bills.vue` 补齐行内与详情弹窗的编辑流程（`PUT /api/ledgers/{id}/transactions/{txId}`，编辑他人流水且未改选本人账户时不传 `account_id` 避免 422）、移除已废弃“转账”选项并使用真实成员头像。
+  - `Home.vue` 替换固定储蓄率与今日汇总文案为真实计算数据；`AppLayout.vue` 改为动态用户名问候、真实账本角色徽标，并为静态平和度标明演示。
+- 阶段 5 聚合查询接口（dashboard / calendar / analytics）现已完成。
+
 ## 2026-10-17 首页真实统计对接
 
 - 新增 JWT 保护的 GET /api/ledgers/{id}/dashboard?days=7|14|30，仅所有者和账本成员可访问。
@@ -24,7 +68,7 @@
 - 后续接口必须验证邀请接收人、账本所有者权限、重复邀请及过期；接受/拒绝应事务同步更新邀请和通知，过期邀请不计红点。数据库迁移不实现这些业务行为。
 - 本轮仅完成数据库结构；模型、邀请/通知接口和顶部铃铛对接尚未实现，尚未提交 Git。
 
-> 最后更新：**阶段 4 流水接口完成**（CRUD + 筛选 + 分页 + 批量删除，19 个用例实测通过）；成员模型已重构为账本级
+> 最后更新：**阶段 6 OCR + 大模型票据识别全链路完成**（支持图片与 PDF 电子发票、本地 PII 脱敏、ModelScope `Qwen/Qwen4-35B-A3B` 多 Key 故障转移、人工核对原子入账及账目凭证预览）
 > 用途：记录项目全貌、进度、决策与待办，供后续开发/答辩参考
 
 > 前端同步检查：2026-10-08，`D:\win\MosaicwithAi` 已快进拉取到 `1147315`（账本成员适配）。确认登录/注册、账本/成员、分类/账户选择已对接；Bills/Home/Calendar/Analytics 流水数据仍待对接。本轮仅检查代码与更新文档，未重新运行构建或接口测试。
