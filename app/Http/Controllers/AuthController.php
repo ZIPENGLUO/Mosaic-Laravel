@@ -2,9 +2,14 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Hash;
+use App\Mail\EmailLoginCodeMail;
 use App\Models\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -67,6 +72,152 @@ class AuthController extends Controller
             ],
         ]);
     }
+
+    /**
+     * 发送邮箱登录验证码（6 位数字，5 分钟有效，60 秒发送冷却）
+     * POST /api/auth/email-code/send
+     */
+    public function sendEmailCode(Request $request)
+    {
+        $data = $request->validate([
+            'email' => 'required|string|email|max:255',
+        ]);
+
+        $email = strtolower(trim($data['email']));
+        $cooldownKey = "auth:email_code:cooldown:{$email}";
+        $payloadKey = "auth:email_code:payload:{$email}";
+
+        $cooldownUntil = Cache::get($cooldownKey);
+        if (is_numeric($cooldownUntil) && (int) $cooldownUntil > time()) {
+            $retryAfter = (int) $cooldownUntil - time();
+
+            return response()->json([
+                'code'    => 429,
+                'message' => "发送过于频繁，请 {$retryAfter} 秒后再试",
+                'data'    => ['retry_after' => $retryAfter],
+            ], 429);
+        }
+
+        $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+
+        try {
+            Mail::to($email)->send(new EmailLoginCodeMail($code, 5));
+        } catch (\Throwable $e) {
+            Log::error('Send email login code failed', [
+                'email' => $email,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'code'    => 500,
+                'message' => '验证码邮件发送失败，请检查邮箱或稍后重试',
+                'data'    => null,
+            ], 500);
+        }
+
+        $expiresAt = time() + 300;
+        $cooldownAt = time() + 60;
+
+        Cache::put($payloadKey, [
+            'hash'       => Hash::make($code),
+            'attempts'   => 0,
+            'expires_at' => $expiresAt,
+        ], now()->addSeconds(300));
+
+        Cache::put($cooldownKey, $cooldownAt, now()->addSeconds(60));
+
+        return response()->json([
+            'code'    => 200,
+            'message' => '验证码已发送至邮箱，5 分钟内有效',
+            'data'    => [
+                'expires_in' => 300,
+                'cooldown'   => 60,
+            ],
+        ]);
+    }
+
+    /**
+     * 邮箱验证码登录（未注册邮箱验证通过后自动注册并登录）
+     * POST /api/auth/login-by-code
+     */
+    public function loginByCode(Request $request)
+    {
+        $data = $request->validate([
+            'email' => 'required|string|email|max:255',
+            'code'  => ['required', 'string', 'regex:/^\d{6}$/'],
+        ]);
+
+        $email = strtolower(trim($data['email']));
+        $payloadKey = "auth:email_code:payload:{$email}";
+        $payload = Cache::get($payloadKey);
+
+        if (! is_array($payload) || empty($payload['hash']) || (int) ($payload['expires_at'] ?? 0) <= time()) {
+            return response()->json([
+                'code'    => 422,
+                'message' => '验证码不存在或已过期，请重新获取',
+                'data'    => null,
+            ], 422);
+        }
+
+        if (! Hash::check($data['code'], (string) $payload['hash'])) {
+            $attempts = (int) ($payload['attempts'] ?? 0) + 1;
+            if ($attempts >= 5) {
+                Cache::forget($payloadKey);
+
+                return response()->json([
+                    'code'    => 422,
+                    'message' => '验证码错误次数过多，已失效，请重新获取',
+                    'data'    => null,
+                ], 422);
+            }
+
+            $remainingSec = max(1, (int) $payload['expires_at'] - time());
+            $payload['attempts'] = $attempts;
+            Cache::put($payloadKey, $payload, now()->addSeconds($remainingSec));
+            $left = 5 - $attempts;
+
+            return response()->json([
+                'code'    => 422,
+                'message' => "验证码错误，还可尝试 {$left} 次",
+                'data'    => ['attempts_left' => $left],
+            ], 422);
+        }
+
+        Cache::forget($payloadKey);
+
+        $isNewUser = false;
+        $user = User::where('email', $email)->first();
+
+        if (! $user) {
+            $isNewUser = true;
+            $prefix = trim((string) strstr($email, '@', true));
+            $name = $prefix !== '' ? mb_substr($prefix, 0, 32) : 'Mosic用户';
+
+            $user = User::create([
+                'name'     => $name,
+                'email'    => $email,
+                'password' => Hash::make(Str::random(32)),
+            ]);
+        }
+
+        if (! $user->email_verified_at) {
+            $user->email_verified_at = now();
+            $user->save();
+        }
+
+        $token = auth('api')->login($user);
+
+        return response()->json([
+            'code'    => 200,
+            'message' => $isNewUser ? '验证成功，已自动注册并登录' : '登录成功',
+            'data'    => [
+                'token'       => $token,
+                'user'        => $user->fresh(),
+                'is_new_user' => $isNewUser,
+            ],
+        ]);
+    }
+
     /**
      * 当前登录用户
      * GET /api/auth/me
@@ -123,17 +274,17 @@ class AuthController extends Controller
             'code'    => 200,
             'message' => '已退出登录',
             'data'    => null,
-    ]);
+        ]);
     }
-    
+
     public function refresh()
-{
-    return response()->json([
-        'code'    => 200,
-        'message' => 'token 已刷新',
-        'data'    => [
-            'token' => auth('api')->refresh(),
-        ],
-    ]);
+    {
+        return response()->json([
+            'code'    => 200,
+            'message' => 'token 已刷新',
+            'data'    => [
+                'token' => auth('api')->refresh(),
+            ],
+        ]);
     }
 }

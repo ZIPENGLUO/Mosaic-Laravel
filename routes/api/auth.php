@@ -6,6 +6,8 @@ use Illuminate\Support\Facades\Route;
 Route::prefix('auth')->group(function () {
     Route::post('login', [AuthController::class, 'login']);
     Route::post('register', [AuthController::class, 'register']);
+    Route::post('email-code/send', [AuthController::class, 'sendEmailCode'])->middleware('throttle:email-code-send');
+    Route::post('login-by-code', [AuthController::class, 'loginByCode'])->middleware('throttle:email-code-login');
 
     Route::middleware('auth:api')->group(function () {
         Route::get('me', [AuthController::class, 'me']);

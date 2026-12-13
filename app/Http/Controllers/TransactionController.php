@@ -39,7 +39,8 @@ class TransactionController extends Controller
             ->with([
                 'account:id,name,type',
                 'category:id,name,parent_id,type',
-                'creator:id,name',
+                'creator:id,name,avatar',
+                'attachments:id,transaction_id,original_name,mime_type,ocr_status',
             ]);
 
         // ---- 日期区间 ----
@@ -99,7 +100,12 @@ class TransactionController extends Controller
 
         // 用关联查找：自动限定在本账本内，跨账本的 txId 天然 404
         $tx = $ledger->transactions()
-            ->with(['account:id,name,type', 'category:id,name,parent_id,type', 'creator:id,name'])
+            ->with([
+                'account:id,name,type',
+                'category:id,name,parent_id,type',
+                'creator:id,name,avatar',
+                'attachments:id,transaction_id,original_name,mime_type,ocr_status',
+            ])
             ->find($txId);
 
         if (! $tx) {
@@ -165,7 +171,7 @@ class TransactionController extends Controller
         return response()->json([
             'code' => 200,
             'message' => '记账成功',
-            'data' => $tx->load(['account:id,name,type', 'category:id,name,parent_id,type', 'creator:id,name']),
+            'data' => $tx->load(['account:id,name,type', 'category:id,name,parent_id,type', 'creator:id,name,avatar']),
         ]);
     }
 
@@ -225,7 +231,7 @@ class TransactionController extends Controller
         return response()->json([
             'code' => 200,
             'message' => '流水修改成功',
-            'data' => $tx->fresh(['account:id,name,type', 'category:id,name,parent_id,type', 'creator:id,name']),
+            'data' => $tx->fresh(['account:id,name,type', 'category:id,name,parent_id,type', 'creator:id,name,avatar']),
         ]);
     }
 

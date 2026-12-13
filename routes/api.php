@@ -14,3 +14,4 @@ require __DIR__ . '/api/category.php';
 require __DIR__ . '/api/transaction.php';
 require __DIR__ . '/api/invitation.php';
 require __DIR__ . '/api/dashboard.php';
+require __DIR__ . '/api/ocr.php';

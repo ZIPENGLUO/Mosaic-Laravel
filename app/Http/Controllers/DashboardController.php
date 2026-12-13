@@ -35,8 +35,15 @@ class DashboardController extends Controller
             ->groupByRaw("COALESCE(p.id, c.id, 0), COALESCE(p.name, c.name, '未分类')")
             ->orderByDesc('total')->get()->map(fn ($c) => ['name' => $c->name, 'value' => (float) $c->total]);
         $recent = $ledger->transactions()->where('occurred_at', '<', $end)->with('creator:id,name')->orderByDesc('occurred_at')->orderByDesc('id')->limit(6)->get();
+        $todayQuery = $ledger->transactions()->where('occurred_at', '>=', $today)->where('occurred_at', '<', $end);
+        $todaySummary = [
+            'count' => (clone $todayQuery)->count(),
+            'expense' => (float) (clone $todayQuery)->where('type', 'expense')->sum('amount'),
+            'income' => (float) (clone $todayQuery)->where('type', 'income')->sum('amount'),
+        ];
         return response()->json(['code' => 200, 'message' => 'success', 'data' => [
             'currency' => $ledger->currency, 'summary' => ['income' => $income, 'expense' => $expense, 'net' => round($income - $expense, 2)],
+            'today' => $todaySummary,
             'trend' => $trend, 'categories' => $categories, 'recent' => $recent,
         ]]);
     }

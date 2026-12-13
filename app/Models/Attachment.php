@@ -9,6 +9,21 @@ class Attachment extends Model
 {
     use HasFactory;
 
+    protected $fillable = [
+        'ledger_id',
+        'transaction_id',
+        'uploaded_by',
+        'disk',
+        'path',
+        'original_name',
+        'mime_type',
+        'size',
+        'file_hash',
+        'ocr_status',
+        'ocr_result',
+        'ocr_error',
+    ];
+
     /** ocr_result 是 json 列，转成 PHP 数组用 */
     protected $casts = [
         'ocr_result' => 'array',
