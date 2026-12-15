@@ -1,5 +1,21 @@
 # Mosaic 家庭财务系统 — 项目记忆
 
+## 2026-12-13 真实 AI 财务健康诊断与节流规划上线
+
+- 后端新增 `App\Services\Ai\FinancialAdvisorService`、`AiAdvisorController` 与 `routes/api/ai.php`：
+  - `GET /api/ledgers/{id}/ai/insights?month=YYYY-MM&refresh=1`：聚合账本近 3 月流水、上月环比、Top 6 支出分类、高频商户（经 `ReceiptRedactor` 脱敏）与真实预算执行进度，调用现有多通道 `OpenAiCompatibleClient` 生成结构化财务诊断与行动建议；按数据指纹缓存 6 小时，模型异常时自动平滑降级为规则引擎结论。
+- 前端新增 `src/api/ai.ts`（`timeout = 65000ms`），并全面替换 `Home.vue` 的「知栖 AI 智能财务伴侣」与 `Analytics.vue` 底部的「知栖 AI 财务健康与节流规划」，支持一键刷新重新诊断。
+
+## 2026-12-13 预算管理与超支预警通知全链路完成
+
+- 新增增量迁移 `2026_12_13_000002_create_budgets_table`：`budgets` 表（支持月度总预算与一级支出大类预算，按 `(ledger_id, month, scope_key)` 唯一约束，含警戒比例 `alert_threshold`），已本地执行 `php artisan migrate --force`。
+- 新增 `Budget` 模型（`Ledger::budgets()` 关联）、`BudgetService`、`BudgetController` 与 `routes/api/budget.php`：
+  - `GET /api/ledgers/{id}/budgets?month=YYYY-MM`：返回当月总预算与分类预算执行进度、剩余可用金额、剩余天数及基于预算使用率实时计算的 `peace_score`（财务平和度）。
+  - `POST /api/ledgers/{id}/budgets`（仅所有者/管理员）：新增或更新总预算 / 一级支出大类预算，保存后即时检测警戒线（默认 80%）与超支（100%）。
+  - `DELETE /api/ledgers/{id}/budgets/{budgetId}`：删除预算配置。
+- 在 `TransactionController@store/@update` 与 `OcrController@confirm` 写入支出流水后自动触发 `BudgetService::checkAndNotify()`，按 `alert_key`（含月份、作用域及级别 `warning`/`exceeded`）去重生成 `type='budget_alert'` 的 `Notification`；在 `DashboardController@show` 中一并返回实时 `budget`。
+- 前端接入：`src/api/budget.ts`、`Home.vue`（真实预算执行监控 + 配置预算弹窗）、`AppLayout.vue`（侧栏实时财务平和度）、`NotificationBell.vue`（超支预警徽标展示与事件即时刷新）及 `Family.vue`（真实月度总预算 KPI）。
+
 ## 2026-12-13 邮箱验证码登录全链路接入
 
 - 后端新增基于 Laravel `Cache` + SMTP 的邮箱验证码登录（无额外数据表）：
