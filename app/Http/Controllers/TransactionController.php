@@ -6,7 +6,10 @@ use App\Models\Account;
 use App\Models\Category;
 use App\Models\Ledger;
 use App\Models\Transaction;
+use App\Services\BudgetService;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 
 /**
  * 收支流水
@@ -168,6 +171,10 @@ class TransactionController extends Controller
             'source'      => $data['source'] ?? 'manual',
         ]);
 
+        if ($tx->type === 'expense') {
+            $this->triggerBudgetAlert($ledger, $tx->occurred_at);
+        }
+
         return response()->json([
             'code' => 200,
             'message' => '记账成功',
@@ -227,6 +234,10 @@ class TransactionController extends Controller
         }
 
         $tx->update($data);
+
+        if ($tx->type === 'expense') {
+            $this->triggerBudgetAlert($ledger, $tx->occurred_at);
+        }
 
         return response()->json([
             'code' => 200,
@@ -354,5 +365,15 @@ class TransactionController extends Controller
         return response()->json([
             'code' => $status, 'message' => $message, 'data' => null,
         ], $status);
+    }
+
+    private function triggerBudgetAlert(Ledger $ledger, $occurredAt): void
+    {
+        try {
+            $month = Carbon::parse($occurredAt)->format('Y-m');
+            app(BudgetService::class)->checkAndNotify($ledger, $month);
+        } catch (\Throwable $e) {
+            Log::warning('Budget alert check failed', ['ledger_id' => $ledger->id, 'error' => $e->getMessage()]);
+        }
     }
 }

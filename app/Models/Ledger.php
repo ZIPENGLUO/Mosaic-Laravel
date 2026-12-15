@@ -35,6 +35,12 @@ class Ledger extends Model
         return $this->hasMany(Attachment::class);
     }
 
+    /** 预算：budgets.ledger_id → ledgers.id */
+    public function budgets()
+    {
+        return $this->hasMany(Budget::class);
+    }
+
     /** 某个用户是不是这个账本的成员（用于权限判断，单条查询） */
     public function hasMember(int $userId): bool
     {

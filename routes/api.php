@@ -15,3 +15,5 @@ require __DIR__ . '/api/transaction.php';
 require __DIR__ . '/api/invitation.php';
 require __DIR__ . '/api/dashboard.php';
 require __DIR__ . '/api/ocr.php';
+require __DIR__ . '/api/budget.php';
+require __DIR__ . '/api/ai.php';

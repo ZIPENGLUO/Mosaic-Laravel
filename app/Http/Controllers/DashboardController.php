@@ -2,6 +2,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Ledger;
+use App\Services\BudgetService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 
@@ -41,10 +42,13 @@ class DashboardController extends Controller
             'expense' => (float) (clone $todayQuery)->where('type', 'expense')->sum('amount'),
             'income' => (float) (clone $todayQuery)->where('type', 'income')->sum('amount'),
         ];
+        $budget = app(BudgetService::class)->summarizeMonth($ledger, $today->format('Y-m'));
+
         return response()->json(['code' => 200, 'message' => 'success', 'data' => [
             'currency' => $ledger->currency, 'summary' => ['income' => $income, 'expense' => $expense, 'net' => round($income - $expense, 2)],
             'today' => $todaySummary,
             'trend' => $trend, 'categories' => $categories, 'recent' => $recent,
+            'budget' => $budget,
         ]]);
     }
 }

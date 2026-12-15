@@ -7,10 +7,12 @@ use App\Models\Attachment;
 use App\Models\Category;
 use App\Models\Ledger;
 use App\Models\Transaction;
+use App\Services\BudgetService;
 use App\Services\Ocr\ReceiptParsePipeline;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -329,6 +331,14 @@ class OcrController extends Controller
 
         if (isset($outcome['error'])) {
             return $outcome['error'];
+        }
+
+        if ($data['type'] === 'expense') {
+            try {
+                app(BudgetService::class)->checkAndNotify($ledger, Carbon::parse($occurredAt)->format('Y-m'));
+            } catch (\Throwable $e) {
+                Log::warning('Budget alert check failed after OCR confirm', ['ledger_id' => $ledger->id, 'error' => $e->getMessage()]);
+            }
         }
 
         return response()->json([
