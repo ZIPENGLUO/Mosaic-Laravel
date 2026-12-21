@@ -7,6 +7,7 @@
 - **忘记密码（邮箱验证码重置）**：新增 `EmailPasswordResetCodeMail` + `emails/password-reset-code.blade.php`、`AuthController@sendResetPasswordCode/@resetPassword` 及路由 `POST /api/auth/password/send-code`、`POST /api/auth/password/reset`（复用 `email-code-send`/`email-code-login` 独立限流、60s 冷却、5 分钟有效期与 5 次错码失效）。前端 `src/api/auth.ts` 与 `Login.vue` 接通「忘记密码？」重置表单。
 - **清除残余演示卡片**：`Bills.vue` 底部类目支出比重与成员/账户分布卡片改为基于 `filteredBills` 实时聚合；`Family.vue` 成员支出、占比、主要分类、角色汇总、本月净结余及 AA 等额分摊清算中心改为对接 `analyticsApi.get(ledgerId, { dimension: 'month' })` 真实数据，移除本地假额度弹窗与硬编码清算数据。
 - **PHP 8.0 兼容与阿里云部署准备**：将 `OpenAiCompatibleClient::decodeJsonObject()` 中的 PHP 8.1 函数 `array_is_list()` 替换为 `Illuminate\Support\Arr::isAssoc()` 以兼容阿里云 ECS（`112.124.14.190`）的 PHP 8.0.30 环境。
+- **OCR 识别链路提速优化（2026-12-21）**：排查发现线上赵一鸣账单 `elapsed_ms=82150` 主因在于 Stage 1 双倍 JSON 转录、瞬态 429 直接切向高延迟海外 Cloudflare 备选以及冗长的分类 JSON prompt；已改为：(1) `OpenAiCompatibleClient` 主通道优先完成自身轮询与 1 次 `1.2s` 短退避重试，全失败后再回退备选服务商；(2) `VisionLlmOcrService` 改为纯文本逐行转录（`max_tokens=1024`，GD 可用时超 1280px 自动等比压缩）；(3) `LlmReceiptParser` 将 66 条二级分类压缩为分组紧凑字符串并限制 `max_tokens=600`。
 
 ## 2026-12-15 关键操作审计日志与账目筛选导出闭环完成
 
