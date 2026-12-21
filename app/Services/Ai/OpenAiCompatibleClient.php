@@ -23,15 +23,46 @@ class OpenAiCompatibleClient
      */
     public function chat(array $messages, bool $vision = false, array $extra = []): array
     {
-        $candidates = $this->buildCandidates($vision);
-        if ($candidates === []) {
+        $primary = $this->buildPrimaryCandidates($vision);
+        $fallback = $this->buildFallbackCandidates($vision);
+        if ($primary === [] && $fallback === []) {
             throw new RuntimeException('未配置 AI API Key（请检查 AI_API_KEYS 环境变量）');
         }
 
         $errors = [];
+
+        // 第一阶段：优先完成主通道（如国内 ModelScope）自身轮询与 1 次短退避重试，避免瞬态 429 直接切向高延迟海外备选
+        if ($primary !== []) {
+            $result = $this->attemptPool($primary, [0, 1200000], $messages, $extra, $errors);
+            if ($result !== null) {
+                return $result;
+            }
+        }
+
+        // 第二阶段：主通道全部失败后，再回退到备选服务商（如 Cloudflare Workers AI）尝试 1 轮
+        if ($fallback !== []) {
+            $result = $this->attemptPool($fallback, [0], $messages, $extra, $errors);
+            if ($result !== null) {
+                return $result;
+            }
+        }
+
+        throw new RuntimeException('所有 AI 通道均调用失败：' . implode(' | ', $errors));
+    }
+
+    /**
+     * 在指定候选池内按退避轮次尝试调用，成功返回响应数组，全部失败返回 null 并累积错误。
+     *
+     * @param  array<int, array{base_url: string, api_key: string, model: string, timeout: int, provider: string, key_index: int, label: string}>  $candidates
+     * @param  array<int, int>  $backoffDelaysUs
+     * @param  array<int, array<string, mixed>>  $messages
+     * @param  array<string, mixed>  $extra
+     * @param  array<int, string>  $errors
+     * @return array{content: string, model: string, provider: string, key_index: int}|null
+     */
+    protected function attemptPool(array $candidates, array $backoffDelaysUs, array $messages, array $extra, array &$errors): ?array
+    {
         $disabled = [];
-        // 首次立即尝试；若全部瞬态限流/超时/5xx，则最多退避重试 2 轮（1.8s、3.0s）
-        $backoffDelaysUs = [0, 1800000, 3000000];
 
         foreach ($backoffDelaysUs as $round => $delayUs) {
             if ($delayUs > 0) {
@@ -128,7 +159,7 @@ class OpenAiCompatibleClient
             }
         }
 
-        throw new RuntimeException('所有 AI 通道均调用失败：' . implode(' | ', $errors));
+        return null;
     }
 
     /**
@@ -193,6 +224,16 @@ class OpenAiCompatibleClient
      */
     protected function buildCandidates(bool $vision): array
     {
+        return array_merge($this->buildPrimaryCandidates($vision), $this->buildFallbackCandidates($vision));
+    }
+
+    /**
+     * 构建主服务商候选队列（多 Key 轮询）。
+     *
+     * @return array<int, array{base_url: string, api_key: string, model: string, timeout: int, provider: string, key_index: int, label: string}>
+     */
+    protected function buildPrimaryCandidates(bool $vision): array
+    {
         $candidates = [];
         $driver = (string) config('ai.driver', 'modelscope');
         $baseUrl = rtrim((string) config('ai.base_url', ''), '/');
@@ -219,6 +260,19 @@ class OpenAiCompatibleClient
             }
         }
 
+        return $candidates;
+    }
+
+    /**
+     * 构建备选服务商候选队列。
+     *
+     * @return array<int, array{base_url: string, api_key: string, model: string, timeout: int, provider: string, key_index: int, label: string}>
+     */
+    protected function buildFallbackCandidates(bool $vision): array
+    {
+        $candidates = [];
+        $primaryModel = (string) ($vision ? config('ai.vision_model') : config('ai.text_model'));
+        $timeout = max(5, (int) config('ai.timeout', 35));
         $fbBaseUrl = rtrim((string) config('ai.fallback.base_url', ''), '/');
         $fbKeys = (array) config('ai.fallback.api_keys', []);
         $fbModel = (string) ($vision ? config('ai.fallback.vision_model') : config('ai.fallback.text_model'));

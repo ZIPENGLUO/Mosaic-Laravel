@@ -27,38 +27,50 @@ class LlmReceiptParser
             ->orderBy('sort_order')
             ->get(['id', 'parent_id', 'name', 'type']);
 
-        $leafCatalog = [];
+        $groupedByType = ['expense' => [], 'income' => []];
         $leafById = [];
         $leafByName = [];
 
         foreach ($leaves as $leaf) {
+            $parentName = $leaf->parent?->name ?? '其他';
             $entry = [
                 'id' => $leaf->id,
                 'name' => $leaf->name,
-                'parent' => $leaf->parent?->name ?? '',
+                'parent' => $parentName,
                 'type' => $leaf->type,
             ];
-            $leafCatalog[] = $entry;
+            $groupedByType[$leaf->type][$parentName][] = $leaf->id . ':' . $leaf->name;
             $leafById[$leaf->id] = $entry;
             $leafByName[$leaf->type . ':' . $leaf->name] = $entry;
         }
 
-        $catalogJson = json_encode($leafCatalog, JSON_UNESCAPED_UNICODE);
+        $formatCatalog = static function (array $groups): string {
+            $parts = [];
+            foreach ($groups as $parentName => $items) {
+                $parts[] = $parentName . '(' . implode(',', $items) . ')';
+            }
+
+            return implode(' | ', $parts);
+        };
+
+        $expenseCatalog = $formatCatalog($groupedByType['expense']);
+        $incomeCatalog = $formatCatalog($groupedByType['income']);
         $nowStr = Carbon::now('Asia/Shanghai')->format('Y-m-d H:i:s');
 
         $systemPrompt = implode("\n", [
             '你是家庭财务记账系统的智能票据结构化提取助手。请根据脱敏后的票据 OCR 文本，严格提取记账字段，并只输出一个 JSON 对象，不要包含 Markdown 代码块或任何多余解释。',
-            '可用二级记账分类（必须且只能从以下列表中选择匹配的 category_id，且 type 需与所选分类的 type 一致）：',
-            $catalogJson ?: '[]',
+            '可用二级分类（格式：大类(id:子类,...)，必须选择真实整数 id，且 type 需一致）：',
+            '支出(expense): ' . ($expenseCatalog !== '' ? $expenseCatalog : '无'),
+            '收入(income): ' . ($incomeCatalog !== '' ? $incomeCatalog : '无'),
             '当前服务器时间：' . $nowStr,
-            'JSON 输出 schema（字段齐全）：',
+            'JSON schema：',
             '{"type":"expense","merchant":"商户名称或收款方","amount":68.50,"occurred_at":"YYYY-MM-DD HH:MM:SS","category_id":12,"payment_method_hint":"微信支付/支付宝/银行卡/现金/未知","items":[{"name":"商品或明细","qty":1,"price":68.50}],"note":"简短消费说明","confidence":0.90}',
-            '提取规则：',
-            '1. type 只能是 "expense"（支出）或 "income"（收入/退款入账）。',
-            '2. amount 必须是最终实付/合计数字（不含人民币符号），无法确定时填 null。',
-            '3. occurred_at 请规范为 "YYYY-MM-DD HH:MM:SS"；若原文只有日期没有时间则补 "12:00:00"；若完全没有日期填 null。',
-            '4. category_id 必须是上面列表中的某个真实 id（整数），无法判断时填 null。',
-            '5. confidence 为 0~1 小数，代表整体抽取把握度。',
+            '规则：',
+            '1. type 只能是 "expense" 或 "income"。',
+            '2. amount 必须是最终实付/合计数字（扣除红包/优惠，不含符号），无法确定填 null。',
+            '3. occurred_at 规范为 "YYYY-MM-DD HH:MM:SS"；仅有日期补 "12:00:00"；无日期填 null。',
+            '4. category_id 必须是上述列表中的真实整数 id，无法判断填 null。',
+            '5. confidence 为 0~1 小数。',
         ]);
 
         $userPrompt = "原始文件名：" . ($originalName !== '' ? $originalName : 'receipt') . "\n\n脱敏后的票据 OCR 文本：\n" . $redactedText;
@@ -66,7 +78,7 @@ class LlmReceiptParser
         $res = $this->client->chatJson([
             ['role' => 'system', 'content' => $systemPrompt],
             ['role' => 'user', 'content' => $userPrompt],
-        ], false);
+        ], false, ['max_tokens' => 600]);
 
         return $this->normalize($res['data'], $leafById, $leafByName, $res['model'], $res['provider']);
     }
