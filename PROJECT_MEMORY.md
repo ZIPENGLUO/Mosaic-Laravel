@@ -1,5 +1,28 @@
 # Mosaic 家庭财务系统 — 项目记忆
 
+## 2026-12-20 财务日历日程、OCR 重复预警与隐私授权、忘记密码重置及演示卡片清零
+
+- **财务日历日程管理**：新增增量迁移 `2026_12_20_000001_create_calendar_events_table`（已执行 `php artisan migrate --force`）、`CalendarEvent` 模型、`Ledger::calendarEvents()` 关联、`CalendarEventController`（`POST/PUT/DELETE /api/ledgers/{id}/calendar/events`）及 `CalendarController@show` 月度 `events` 与 `days[date].event_count` 聚合；操作写入 `activity_logs`。前端 `src/api/calendar.ts` 与 `Calendar.vue` 支持月历日程角标、当日日程内联增删改与完成勾选。
+- **OCR 重复入账软提示与隐私授权**：`OcrController@confirm` 新增可选 `force_duplicate` 校验，未强制时检测同账本/同日期/同类型/同金额（及同商户）流水并返回 HTTP `409` 及匹配记录。`OCR.vue` 新增上传前外部视觉识别隐私告知勾选栏（附手动记账链接）及确认入账 `409` 软提示确认流。
+- **忘记密码（邮箱验证码重置）**：新增 `EmailPasswordResetCodeMail` + `emails/password-reset-code.blade.php`、`AuthController@sendResetPasswordCode/@resetPassword` 及路由 `POST /api/auth/password/send-code`、`POST /api/auth/password/reset`（复用 `email-code-send`/`email-code-login` 独立限流、60s 冷却、5 分钟有效期与 5 次错码失效）。前端 `src/api/auth.ts` 与 `Login.vue` 接通「忘记密码？」重置表单。
+- **清除残余演示卡片**：`Bills.vue` 底部类目支出比重与成员/账户分布卡片改为基于 `filteredBills` 实时聚合；`Family.vue` 成员支出、占比、主要分类、角色汇总、本月净结余及 AA 等额分摊清算中心改为对接 `analyticsApi.get(ledgerId, { dimension: 'month' })` 真实数据，移除本地假额度弹窗与硬编码清算数据。
+- **PHP 8.0 兼容与阿里云部署准备**：将 `OpenAiCompatibleClient::decodeJsonObject()` 中的 PHP 8.1 函数 `array_is_list()` 替换为 `Illuminate\Support\Arr::isAssoc()` 以兼容阿里云 ECS（`112.124.14.190`）的 PHP 8.0.30 环境。
+
+## 2026-12-15 关键操作审计日志与账目筛选导出闭环完成
+
+- 新增增量迁移 `2026_12_15_000002_create_activity_logs_table`（已执行 `php artisan migrate --force`）：创建 `activity_logs` 表记录账本、操作人、动作编码、目标对象、摘要、扩展元数据与 IP。
+- 新增 `ActivityLog` 模型、`ActivityLogService`、`ActivityLogController` 与 `routes/api/activity.php`（`GET /api/ledgers/{id}/activity-logs`，支持成员鉴权与动作前缀筛选）；在流水增删改/批量删/导出、OCR 入账、预算配置、周期规则与成员邀请/角色变更处接入日志记录。
+- 新增 `GET /api/ledgers/{id}/transactions/export`（`TransactionController@export`，路由置于 `/{txId}` 之前）：复用统一筛选逻辑（支持一级分类展开匹配子分类），输出带 UTF-8 BOM 的 RFC-4180 CSV（含汇总行与防公式注入转义）。
+- 前端新增 `src/api/activity.ts`，更新 `src/api/client.ts`（`blob` 传参）、`src/api/transaction.ts`（`exportCsv` + `triggerBlobDownload`），替换 `Family.vue` 关键操作审计流（支持分类筛选）并接通 `Bills.vue`、`AppLayout.vue` 与 `Analytics.vue` 真实账目导出按钮。
+
+## 2026-12-15 周期性收支规则与定时调度闭环完成
+
+- 新增增量迁移 `2026_12_15_000001_create_recurring_rules_table`（已执行 `php artisan migrate --force`）：
+  - 新增 `recurring_rules` 表（支持 `daily`/`weekly`/`monthly`/`yearly` 频率、月/周执行日与起止日期）。
+  - 扩展 `transactions.source` 枚举为 `manual|ocr|recurring`，新增 `recurring_rule_id`（`nullOnDelete`）与 `recurring_cycle_key`，并建立 `(recurring_rule_id, recurring_cycle_key)` 唯一约束，从数据库与服务层双重防止同一周期重复生成流水（含软删除防重）。
+- 新增 `RecurringRule` 模型、`RecurringTransactionService`、`RecurringRuleController`、`routes/api/recurring.php`（`GET/POST /ledgers/{id}/recurring-rules`、`PUT/DELETE /ledgers/{id}/recurring-rules/{ruleId}`、`POST .../run-now`）、Artisan 命令 `recurring:run` 及 `Console/Kernel.php` 每日 `00:05` 自动调度。
+- 前端新增 `src/api/recurring.ts`、`src/components/RecurringRulesDialog.vue`（含工资/房租/房贷/会员订阅模板、启停切换与本周期立即入账），已接入 `Bills.vue`「周期收支」按钮。
+
 ## 2026-12-13 真实 AI 财务健康诊断与节流规划上线
 
 - 后端新增 `App\Services\Ai\FinancialAdvisorService`、`AiAdvisorController` 与 `routes/api/ai.php`：
