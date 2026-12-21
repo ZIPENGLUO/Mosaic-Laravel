@@ -6,6 +6,7 @@ use App\Models\Account;
 use App\Models\Category;
 use App\Models\Ledger;
 use App\Models\Transaction;
+use App\Services\ActivityLogService;
 use App\Services\BudgetService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -46,35 +47,7 @@ class TransactionController extends Controller
                 'attachments:id,transaction_id,original_name,mime_type,ocr_status',
             ]);
 
-        // ---- 日期区间 ----
-        if ($request->filled('from')) {
-            $query->where('occurred_at', '>=', $request->date('from')->startOfDay());
-        }
-        if ($request->filled('to')) {
-            // ⚠️ 用 endOfDay：否则选"10月31日"会漏掉当天 00:00 之后的记录
-            $query->where('occurred_at', '<=', $request->date('to')->endOfDay());
-        }
-
-        // ---- 收支类型 ----
-        $query->when(
-            in_array($request->query('type'), ['income', 'expense'], true),
-            fn ($q) => $q->where('type', $request->query('type'))
-        );
-
-        // ---- 账户 / 分类 / 记账人 ----
-        $query->when($request->filled('account_id'), fn ($q) => $q->where('account_id', $request->integer('account_id')));
-        $query->when($request->filled('category_id'), fn ($q) => $q->where('category_id', $request->integer('category_id')));
-        $query->when($request->filled('created_by'), fn ($q) => $q->where('created_by', $request->integer('created_by')));
-
-        // ---- 关键词（商户或备注）----
-        // ⚠️ orWhere 必须用闭包包起来，否则会突破前面的筛选条件
-        $query->when($request->filled('keyword'), function ($q) use ($request) {
-            $keyword = $request->query('keyword');
-            $q->where(function ($sub) use ($keyword) {
-                $sub->where('merchant', 'like', "%{$keyword}%")
-                    ->orWhere('note', 'like', "%{$keyword}%");
-            });
-        });
+        $this->applyFilters($query, $request);
 
         $perPage = min(max($request->integer('per_page', 20), 1), 100);   // 限制 1~100，防被刷
 
@@ -87,6 +60,113 @@ class TransactionController extends Controller
             'message' => 'success',
             // data.data = 当页列表；data.total / current_page / last_page 供分页组件使用
             'data' => $paginator->toArray(),
+        ]);
+    }
+
+    // ============================================================
+    //  导出账目明细（UTF-8 BOM CSV，可直接用 Excel 打开）
+    //  GET /api/ledgers/{id}/transactions/export
+    // ============================================================
+    public function export(Request $request, $id)
+    {
+        $ledger = Ledger::find($id);
+        if (! $ledger) {
+            return $this->ledgerNotFound();
+        }
+        $userId = auth()->id();
+        if ($ledger->owner_id !== $userId && ! $ledger->hasMember($userId)) {
+            return $this->fail(403, '你不是该账本成员，无权访问');
+        }
+
+        $query = $ledger->transactions()
+            ->with([
+                'account:id,name,type',
+                'category:id,name,parent_id,type',
+                'category.parent:id,name',
+                'creator:id,name',
+                'attachments:id,transaction_id,original_name',
+            ]);
+
+        $this->applyFilters($query, $request);
+
+        $rows = $query->orderByDesc('occurred_at')
+            ->orderByDesc('id')
+            ->limit(10000)
+            ->get();
+
+        $fp = fopen('php://temp', 'r+');
+        fwrite($fp, "\xEF\xBB\xBF");
+        fputcsv($fp, ['记账时间', '类型', '一级分类', '二级分类', '商户/标题', '金额(元)', '支付账户', '记账成员', '来源', '凭证附件', '备注']);
+
+        $totalIncome = 0.0;
+        $totalExpense = 0.0;
+        $sourceMap = [
+            'manual' => '手动记账',
+            'ocr' => 'OCR识别',
+            'recurring' => '周期自动',
+        ];
+
+        foreach ($rows as $tx) {
+            $amt = round((float) $tx->amount, 2);
+            if ($tx->type === 'income') {
+                $totalIncome += $amt;
+            } else {
+                $totalExpense += $amt;
+            }
+
+            $topCat = $tx->category?->parent?->name ?? $tx->category?->name ?? '未分类';
+            $subCat = $tx->category?->parent ? $tx->category->name : '—';
+            $attNames = $tx->attachments->pluck('original_name')->filter()->implode('; ');
+
+            fputcsv($fp, [
+                $this->csvCell($tx->occurred_at ? Carbon::parse($tx->occurred_at)->format('Y-m-d H:i:s') : ''),
+                $tx->type === 'income' ? '收入' : '支出',
+                $this->csvCell($topCat),
+                $this->csvCell($subCat),
+                $this->csvCell((string) ($tx->merchant ?: '')),
+                number_format($amt, 2, '.', ''),
+                $this->csvCell((string) ($tx->account?->name ?? '已删除')),
+                $this->csvCell((string) ($tx->creator?->name ?? '未知成员')),
+                $sourceMap[$tx->source] ?? (string) $tx->source,
+                $this->csvCell($attNames !== '' ? $attNames : '无'),
+                $this->csvCell((string) ($tx->note ?? '')),
+            ]);
+        }
+
+        $count = $rows->count();
+        fputcsv($fp, [
+            '汇总统计',
+            "共 {$count} 笔",
+            '总收入: ' . number_format($totalIncome, 2, '.', ''),
+            '总支出: ' . number_format($totalExpense, 2, '.', ''),
+            '净结余: ' . number_format($totalIncome - $totalExpense, 2, '.', ''),
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+        ]);
+
+        rewind($fp);
+        $csv = stream_get_contents($fp) ?: '';
+        fclose($fp);
+
+        ActivityLogService::record(
+            $ledger->id,
+            'transaction.export',
+            "导出账目明细 CSV（共 {$count} 笔）",
+            'ledger',
+            $ledger->id,
+            ['count' => $count]
+        );
+
+        $filename = 'mosaic-bills-' . Carbon::now()->format('Ymd-His') . '.csv';
+
+        return response($csv, 200, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+            'Cache-Control' => 'no-store',
         ]);
     }
 
@@ -175,6 +255,20 @@ class TransactionController extends Controller
             $this->triggerBudgetAlert($ledger, $tx->occurred_at);
         }
 
+        ActivityLogService::record(
+            $ledger->id,
+            'transaction.create',
+            sprintf(
+                '新增%s ¥%s（%s）',
+                $tx->type === 'income' ? '收入' : '支出',
+                number_format((float) $tx->amount, 2, '.', ''),
+                $tx->merchant ?: $category->name
+            ),
+            'transaction',
+            $tx->id,
+            ['type' => $tx->type, 'amount' => (float) $tx->amount]
+        );
+
         return response()->json([
             'code' => 200,
             'message' => '记账成功',
@@ -239,6 +333,21 @@ class TransactionController extends Controller
             $this->triggerBudgetAlert($ledger, $tx->occurred_at);
         }
 
+        ActivityLogService::record(
+            $ledger->id,
+            'transaction.update',
+            sprintf(
+                '修改%s流水 #%d 为 ¥%s（%s）',
+                $tx->type === 'income' ? '收入' : '支出',
+                $tx->id,
+                number_format((float) $tx->amount, 2, '.', ''),
+                $tx->merchant ?: $category->name
+            ),
+            'transaction',
+            $tx->id,
+            ['type' => $tx->type, 'amount' => (float) $tx->amount]
+        );
+
         return response()->json([
             'code' => 200,
             'message' => '流水修改成功',
@@ -267,6 +376,14 @@ class TransactionController extends Controller
         }
 
         $tx->delete();   // SoftDeletes → 只打 deleted_at 标记
+
+        ActivityLogService::record(
+            $ledger->id,
+            'transaction.delete',
+            sprintf('删除流水 #%d（¥%s · %s）', $tx->id, number_format((float) $tx->amount, 2, '.', ''), $tx->merchant ?: '无商户'),
+            'transaction',
+            $tx->id
+        );
 
         return response()->json([
             'code' => 200, 'message' => '流水已删除', 'data' => null,
@@ -302,6 +419,15 @@ class TransactionController extends Controller
         }
 
         Transaction::whereIn('id', $txs->pluck('id'))->delete();   // 软删
+
+        ActivityLogService::record(
+            $ledger->id,
+            'transaction.batch_delete',
+            "批量删除 {$txs->count()} 笔流水",
+            'ledger',
+            $ledger->id,
+            ['ids' => $txs->pluck('id')->all()]
+        );
 
         return response()->json([
             'code' => 200,
@@ -375,5 +501,54 @@ class TransactionController extends Controller
         } catch (\Throwable $e) {
             Log::warning('Budget alert check failed', ['ledger_id' => $ledger->id, 'error' => $e->getMessage()]);
         }
+    }
+
+    private function applyFilters($query, Request $request): void
+    {
+        if ($request->filled('from')) {
+            $query->where('occurred_at', '>=', $request->date('from')->startOfDay());
+        }
+        if ($request->filled('to')) {
+            $query->where('occurred_at', '<=', $request->date('to')->endOfDay());
+        }
+
+        $query->when(
+            in_array($request->query('type'), ['income', 'expense'], true),
+            fn ($q) => $q->where('type', $request->query('type'))
+        );
+
+        $query->when($request->filled('account_id'), fn ($q) => $q->where('account_id', $request->integer('account_id')));
+
+        if ($request->filled('category_id')) {
+            $catId = $request->integer('category_id');
+            $cat = Category::find($catId);
+            if ($cat && $cat->parent_id === null) {
+                $childIds = Category::where('parent_id', $catId)->pluck('id')->all();
+                $childIds[] = $catId;
+                $query->whereIn('category_id', $childIds);
+            } else {
+                $query->where('category_id', $catId);
+            }
+        }
+
+        $query->when($request->filled('created_by'), fn ($q) => $q->where('created_by', $request->integer('created_by')));
+
+        $query->when($request->filled('keyword'), function ($q) use ($request) {
+            $keyword = $request->query('keyword');
+            $q->where(function ($sub) use ($keyword) {
+                $sub->where('merchant', 'like', "%{$keyword}%")
+                    ->orWhere('note', 'like', "%{$keyword}%");
+            });
+        });
+    }
+
+    /** 防止 CSV 公式注入（=, +, -, @, Tab, CR 开头加单引号） */
+    private function csvCell(string $value): string
+    {
+        if ($value !== '' && preg_match('/^[=+\-@\t\r]/', $value) === 1) {
+            return "'" . $value;
+        }
+
+        return $value;
     }
 }

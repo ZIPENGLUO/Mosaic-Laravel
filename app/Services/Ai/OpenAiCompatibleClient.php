@@ -3,6 +3,7 @@
 namespace App\Services\Ai;
 
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 use Throwable;
@@ -168,7 +169,7 @@ class OpenAiCompatibleClient
         $cleaned = trim($cleaned);
 
         $decoded = json_decode($cleaned, true);
-        if (is_array($decoded) && ! array_is_list($decoded)) {
+        if (is_array($decoded) && Arr::isAssoc($decoded)) {
             return $decoded;
         }
 
@@ -177,7 +178,7 @@ class OpenAiCompatibleClient
         if ($firstBrace !== false && $lastBrace !== false && $lastBrace > $firstBrace) {
             $slice = substr($cleaned, $firstBrace, $lastBrace - $firstBrace + 1);
             $decoded = json_decode($slice, true);
-            if (is_array($decoded) && ! array_is_list($decoded)) {
+            if (is_array($decoded) && Arr::isAssoc($decoded)) {
                 return $decoded;
             }
         }

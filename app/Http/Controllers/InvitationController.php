@@ -2,6 +2,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\{Invitation, Notification, Ledger, User};
+use App\Services\ActivityLogService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -20,6 +21,7 @@ class InvitationController extends Controller
             abort_if(Invitation::where('ledger_id', $ledger->id)->where('invitee_id', $user->id)->where('status', 'pending')->where('expires_at', '>', now())->exists(), 422, '已有待处理邀请');
             $invitation = Invitation::create(['ledger_id' => $ledger->id, 'inviter_id' => auth()->id(), 'invitee_id' => $user->id, 'status' => 'pending', 'expires_at' => now()->addDays(7)]);
             Notification::create(['user_id' => $user->id, 'invitation_id' => $invitation->id, 'type' => 'ledger_invitation', 'status' => 'pending', 'data' => ['title' => auth()->user()->name . '邀请你加入「' . $ledger->name . '」', 'ledger_name' => $ledger->name]]);
+            ActivityLogService::record($ledger->id, 'member.invite', "向 {$user->email} 发送账本协作邀请", 'invitation', $invitation->id);
             return response()->json(['code' => 200, 'message' => '邀请已发送', 'data' => $invitation]);
         });
     }
@@ -69,6 +71,7 @@ class InvitationController extends Controller
             abort_if($member->user_id === $ledger->owner_id, 422, '不能修改所有者角色');
             $data = $request->validate(['role' => 'required|in:admin,member']);
             $member->update($data);
+            ActivityLogService::record($ledger->id, 'member.role', "调整成员 #{$member->user_id} 角色为 {$data['role']}", 'ledger_member', $member->id);
             return response()->json(['code' => 200, 'message' => '角色已更新', 'data' => $member]);
         });
     }

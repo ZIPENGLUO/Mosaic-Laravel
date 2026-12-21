@@ -46,7 +46,7 @@ class CalendarController extends Controller
             $dateStr = $tx->occurred_at->format('Y-m-d');
 
             if (! isset($days[$dateStr])) {
-                $days[$dateStr] = ['income' => 0.0, 'expense' => 0.0, 'net' => 0.0, 'count' => 0];
+                $days[$dateStr] = ['income' => 0.0, 'expense' => 0.0, 'net' => 0.0, 'count' => 0, 'event_count' => 0];
             }
 
             if ($tx->type === 'income') {
@@ -92,6 +92,40 @@ class CalendarController extends Controller
             ];
         }
 
+        $eventRecords = $ledger->calendarEvents()
+            ->whereBetween('event_date', [$start->toDateString(), $end->toDateString()])
+            ->with('creator:id,name,avatar')
+            ->orderBy('event_date')
+            ->orderByRaw('event_time IS NULL, event_time ASC')
+            ->orderBy('id')
+            ->get();
+
+        $events = [];
+        foreach ($eventRecords as $ev) {
+            $dateStr = $ev->event_date->format('Y-m-d');
+            if (! isset($days[$dateStr])) {
+                $days[$dateStr] = ['income' => 0.0, 'expense' => 0.0, 'net' => 0.0, 'count' => 0, 'event_count' => 0];
+            }
+            $days[$dateStr]['event_count']++;
+
+            $events[] = [
+                'id' => $ev->id,
+                'ledger_id' => $ev->ledger_id,
+                'created_by' => $ev->created_by,
+                'title' => $ev->title,
+                'event_date' => $dateStr,
+                'event_time' => $ev->event_time,
+                'amount_hint' => $ev->amount_hint !== null ? (float) $ev->amount_hint : null,
+                'status' => $ev->status,
+                'note' => $ev->note,
+                'creator' => $ev->creator ? [
+                    'id' => $ev->creator->id,
+                    'name' => $ev->creator->name,
+                    'avatar' => $ev->creator->avatar,
+                ] : null,
+            ];
+        }
+
         $availableMonths = $ledger->transactions()
             ->selectRaw("DATE_FORMAT(occurred_at, '%Y-%m') as ym")
             ->groupByRaw("DATE_FORMAT(occurred_at, '%Y-%m')")
@@ -111,9 +145,11 @@ class CalendarController extends Controller
                     'expense' => round($expense, 2),
                     'net' => round($income - $expense, 2),
                     'count' => count($transactions),
+                    'event_count' => count($events),
                 ],
                 'days' => empty($days) ? (object) [] : $days,
                 'transactions' => $transactions,
+                'events' => $events,
                 'available_months' => $availableMonths,
             ],
         ]);

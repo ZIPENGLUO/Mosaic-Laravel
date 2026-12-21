@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Budget;
 use App\Models\Category;
 use App\Models\Ledger;
+use App\Services\ActivityLogService;
 use App\Services\BudgetService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -83,6 +84,16 @@ class BudgetController extends Controller
 
         $this->budgetService->checkAndNotify($ledger, $data['month']);
 
+        $scopeDesc = $categoryId === null ? '月度总预算' : ('分类预算 #' . $categoryId);
+        ActivityLogService::record(
+            $ledger->id,
+            'budget.upsert',
+            sprintf('设置 %s %s 为 ¥%s（警戒 %d%%）', $data['month'], $scopeDesc, number_format((float) $data['amount'], 2, '.', ''), (int) ($data['alert_threshold'] ?? 80)),
+            'budget',
+            null,
+            ['month' => $data['month'], 'category_id' => $categoryId]
+        );
+
         return response()->json([
             'code' => 200,
             'message' => '预算配置已保存',
@@ -110,7 +121,16 @@ class BudgetController extends Controller
         }
 
         $month = $budget->month;
+        $scopeDesc = $budget->category_id === null ? '月度总预算' : ('分类预算 #' . $budget->category_id);
         $budget->delete();
+
+        ActivityLogService::record(
+            $ledger->id,
+            'budget.delete',
+            "删除 {$month} {$scopeDesc}（原额度 ¥" . number_format((float) $budget->amount, 2, '.', '') . '）',
+            'budget',
+            (int) $budgetId
+        );
 
         return response()->json([
             'code' => 200,

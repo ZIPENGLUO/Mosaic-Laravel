@@ -7,6 +7,7 @@ use App\Models\Attachment;
 use App\Models\Category;
 use App\Models\Ledger;
 use App\Models\Transaction;
+use App\Services\ActivityLogService;
 use App\Services\BudgetService;
 use App\Services\Ocr\ReceiptParsePipeline;
 use Carbon\Carbon;
@@ -259,6 +260,7 @@ class OcrController extends Controller
             'occurred_at' => 'required|date',
             'merchant' => 'nullable|string|max:255',
             'note' => 'nullable|string',
+            'force_duplicate' => 'sometimes|boolean',
         ]);
 
         $account = Account::find($data['account_id']);
@@ -275,6 +277,55 @@ class OcrController extends Controller
         }
 
         $occurredAt = Carbon::parse($data['occurred_at'])->format('Y-m-d H:i:s');
+        $forceDuplicate = $request->boolean('force_duplicate');
+
+        if (! $forceDuplicate) {
+            $pendingAttachment = Attachment::query()
+                ->where('ledger_id', $ledger->id)
+                ->find($attachmentId);
+
+            if (! $pendingAttachment) {
+                return $this->fail(404, '票据附件不存在');
+            }
+            if ($pendingAttachment->transaction_id !== null) {
+                return $this->fail(422, '该票据已确认入账，请勿重复提交');
+            }
+
+            $merchantTrimmed = trim((string) ($data['merchant'] ?? ''));
+            $duplicateQuery = $ledger->transactions()
+                ->whereDate('occurred_at', Carbon::parse($occurredAt)->toDateString())
+                ->where('type', $data['type'])
+                ->where('amount', round((float) $data['amount'], 2));
+
+            if ($merchantTrimmed !== '') {
+                $duplicateQuery->whereRaw('LOWER(TRIM(COALESCE(merchant, ""))) = ?', [mb_strtolower($merchantTrimmed)]);
+            }
+
+            $duplicates = $duplicateQuery
+                ->with(['category:id,name', 'account:id,name', 'creator:id,name'])
+                ->orderByDesc('occurred_at')
+                ->limit(5)
+                ->get();
+
+            if ($duplicates->isNotEmpty()) {
+                return response()->json([
+                    'code' => 409,
+                    'message' => '账本中已存在同日期、同金额' . ($merchantTrimmed !== '' ? '、同商户' : '') . '的流水，请核对是否重复入账',
+                    'data' => [
+                        'duplicate_transactions' => $duplicates->map(fn ($t) => [
+                            'id' => $t->id,
+                            'type' => $t->type,
+                            'amount' => (float) $t->amount,
+                            'occurred_at' => $t->occurred_at?->format('Y-m-d H:i:s'),
+                            'merchant' => $t->merchant,
+                            'category' => $t->category?->name,
+                            'account' => $t->account?->name,
+                            'creator' => $t->creator?->name,
+                        ])->values(),
+                    ],
+                ], 409);
+            }
+        }
 
         $outcome = DB::transaction(function () use ($ledger, $attachmentId, $data, $occurredAt) {
             $attachment = Attachment::query()
@@ -340,6 +391,15 @@ class OcrController extends Controller
                 Log::warning('Budget alert check failed after OCR confirm', ['ledger_id' => $ledger->id, 'error' => $e->getMessage()]);
             }
         }
+
+        $confirmedTx = $outcome['transaction'];
+        ActivityLogService::record(
+            $ledger->id,
+            'ocr.confirm',
+            sprintf('OCR 票据核对入账 ¥%s（%s）', number_format((float) $confirmedTx->amount, 2, '.', ''), $confirmedTx->merchant ?: '票据记录'),
+            'transaction',
+            $confirmedTx->id
+        );
 
         return response()->json([
             'code' => 200,

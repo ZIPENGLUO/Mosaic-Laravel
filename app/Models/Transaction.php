@@ -14,6 +14,7 @@ class Transaction extends Model
     protected $fillable = [
         'ledger_id', 'account_id', 'category_id', 'created_by',
         'type', 'amount', 'occurred_at', 'merchant', 'note', 'source',
+        'recurring_rule_id', 'recurring_cycle_key',
     ];
 
     /** occurred_at 是日期时间，建议加 cast，方便前端拿到 ISO 格式 */
@@ -50,5 +51,11 @@ class Transaction extends Model
     public function attachments()
     {
         return $this->hasMany(Attachment::class);
+    }
+
+    /** 所属周期性规则：transactions.recurring_rule_id → recurring_rules.id */
+    public function recurringRule()
+    {
+        return $this->belongsTo(RecurringRule::class, 'recurring_rule_id');
     }
 }

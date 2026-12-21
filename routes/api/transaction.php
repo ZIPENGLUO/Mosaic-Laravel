@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Route;
 
 Route::middleware('auth:api')->group(function () {
     Route::get('/ledgers/{id}/transactions', [TransactionController::class, 'index']);
+    Route::get('/ledgers/{id}/transactions/export', [TransactionController::class, 'export']);
     Route::post('/ledgers/{id}/transactions', [TransactionController::class, 'store']);
     Route::get('/ledgers/{id}/transactions/{txId}', [TransactionController::class, 'show']);
     Route::put('/ledgers/{id}/transactions/{txId}', [TransactionController::class, 'update']);

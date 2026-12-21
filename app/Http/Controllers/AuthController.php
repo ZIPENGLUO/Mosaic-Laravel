@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Mail\EmailLoginCodeMail;
+use App\Mail\EmailPasswordResetCodeMail;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -215,6 +216,145 @@ class AuthController extends Controller
                 'user'        => $user->fresh(),
                 'is_new_user' => $isNewUser,
             ],
+        ]);
+    }
+
+    /**
+     * 发送重置密码邮箱验证码（仅限已注册邮箱，60 秒冷却、5 分钟有效）。
+     * POST /api/auth/password/send-code
+     */
+    public function sendResetPasswordCode(Request $request)
+    {
+        $data = $request->validate([
+            'email' => 'required|email|max:255',
+        ]);
+
+        $email = strtolower(trim($data['email']));
+
+        if (! User::where('email', $email)->exists()) {
+            return response()->json([
+                'code'    => 404,
+                'message' => '该邮箱尚未注册，请检查邮箱或使用验证码登录自动注册',
+                'data'    => null,
+            ], 404);
+        }
+
+        $cooldownKey = "auth:pwd_reset:cooldown:{$email}";
+        $payloadKey = "auth:pwd_reset:payload:{$email}";
+
+        $cooldownUntil = (int) Cache::get($cooldownKey, 0);
+        if ($cooldownUntil > time()) {
+            $wait = $cooldownUntil - time();
+            return response()->json([
+                'code'    => 429,
+                'message' => "发送过于频繁，请 {$wait} 秒后再试",
+                'data'    => ['retry_after' => $wait],
+            ], 429);
+        }
+
+        $ttlMinutes = 5;
+        $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $expiresAt = time() + $ttlMinutes * 60;
+
+        Cache::put($payloadKey, [
+            'hash'       => Hash::make($code),
+            'attempts'   => 0,
+            'expires_at' => $expiresAt,
+        ], now()->addMinutes($ttlMinutes));
+
+        Cache::put($cooldownKey, time() + 60, now()->addSeconds(60));
+
+        try {
+            Mail::to($email)->send(new EmailPasswordResetCodeMail($code, $ttlMinutes));
+        } catch (\Throwable $e) {
+            Cache::forget($payloadKey);
+            Cache::forget($cooldownKey);
+            Log::error('Password reset code email send failed', ['email' => $email, 'error' => $e->getMessage()]);
+
+            return response()->json([
+                'code'    => 500,
+                'message' => '重置验证码邮件发送失败，请稍后重试',
+                'data'    => null,
+            ], 500);
+        }
+
+        return response()->json([
+            'code'    => 200,
+            'message' => '重置密码验证码已发送至您的邮箱，5 分钟内有效',
+            'data'    => [
+                'expires_in' => $ttlMinutes * 60,
+                'cooldown'   => 60,
+            ],
+        ]);
+    }
+
+    /**
+     * 通过邮箱验证码重置登录密码。
+     * POST /api/auth/password/reset
+     */
+    public function resetPassword(Request $request)
+    {
+        $data = $request->validate([
+            'email'    => 'required|email|max:255',
+            'code'     => 'required|digits:6',
+            'password' => 'required|string|min:6|confirmed',
+        ]);
+
+        $email = strtolower(trim($data['email']));
+        $payloadKey = "auth:pwd_reset:payload:{$email}";
+        $payload = Cache::get($payloadKey);
+
+        if (! is_array($payload) || empty($payload['hash']) || (int) ($payload['expires_at'] ?? 0) <= time()) {
+            return response()->json([
+                'code'    => 422,
+                'message' => '验证码不存在或已过期，请重新获取',
+                'data'    => null,
+            ], 422);
+        }
+
+        if (! Hash::check($data['code'], (string) $payload['hash'])) {
+            $attempts = (int) ($payload['attempts'] ?? 0) + 1;
+            if ($attempts >= 5) {
+                Cache::forget($payloadKey);
+
+                return response()->json([
+                    'code'    => 422,
+                    'message' => '验证码错误次数过多，已失效，请重新获取',
+                    'data'    => null,
+                ], 422);
+            }
+
+            $remainingSec = max(1, (int) $payload['expires_at'] - time());
+            $payload['attempts'] = $attempts;
+            Cache::put($payloadKey, $payload, now()->addSeconds($remainingSec));
+            $left = 5 - $attempts;
+
+            return response()->json([
+                'code'    => 422,
+                'message' => "验证码错误，还可尝试 {$left} 次",
+                'data'    => ['attempts_left' => $left],
+            ], 422);
+        }
+
+        $user = User::where('email', $email)->first();
+        if (! $user) {
+            Cache::forget($payloadKey);
+
+            return response()->json([
+                'code'    => 404,
+                'message' => '该邮箱对应账号不存在',
+                'data'    => null,
+            ], 404);
+        }
+
+        $user->password = Hash::make($data['password']);
+        $user->save();
+        Cache::forget($payloadKey);
+
+        return response()->json([
+            'code'    => 200,
+            'message' => '密码已重置，请使用新密码登录',
+            'data'    => null,
         ]);
     }
 

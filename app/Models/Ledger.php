@@ -41,6 +41,18 @@ class Ledger extends Model
         return $this->hasMany(Budget::class);
     }
 
+    /** 周期性收支规则：recurring_rules.ledger_id → ledgers.id */
+    public function recurringRules()
+    {
+        return $this->hasMany(RecurringRule::class);
+    }
+
+    /** 财务日历日程提醒：calendar_events.ledger_id → ledgers.id */
+    public function calendarEvents()
+    {
+        return $this->hasMany(CalendarEvent::class);
+    }
+
     /** 某个用户是不是这个账本的成员（用于权限判断，单条查询） */
     public function hasMember(int $userId): bool
     {

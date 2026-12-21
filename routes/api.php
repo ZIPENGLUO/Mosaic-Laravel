@@ -17,3 +17,5 @@ require __DIR__ . '/api/dashboard.php';
 require __DIR__ . '/api/ocr.php';
 require __DIR__ . '/api/budget.php';
 require __DIR__ . '/api/ai.php';
+require __DIR__ . '/api/recurring.php';
+require __DIR__ . '/api/activity.php';
