@@ -152,4 +152,89 @@ class AggregationApiTest extends TestCase
         $anaYear = $this->withToken($ownerToken)->getJson("/api/ledgers/{$ledger->id}/analytics?dimension=year");
         $anaYear->assertStatus(200)->assertJsonPath('data.kpi.total_expense', 200);
     }
+
+    public function test_dashboard_trend_trims_leading_empty_days_and_handles_empty_or_historical_ledgers(): void
+    {
+        $owner = User::create([
+            'name' => 'Trend Owner',
+            'email' => 'trend_owner_'.uniqid().'@example.test',
+            'password' => Hash::make('password'),
+        ]);
+        $account = Account::create([
+            'user_id' => $owner->id,
+            'name' => 'Wallet',
+            'type' => 'cash',
+            'opening_balance' => 0,
+        ]);
+        $category = Category::where('type', 'expense')->whereNotNull('parent_id')->firstOrFail();
+        $token = auth('api')->login($owner);
+
+        // 1. New ledger with first transaction 1 day ago
+        $newLedger = Ledger::create([
+            'owner_id' => $owner->id,
+            'name' => 'New Ledger',
+            'currency' => 'CNY',
+        ]);
+        $newLedger->members()->create(['user_id' => $owner->id, 'role' => 'owner']);
+        $yesterdayStr = Carbon::today()->subDay()->toDateString();
+        Transaction::create([
+            'ledger_id' => $newLedger->id,
+            'created_by' => $owner->id,
+            'account_id' => $account->id,
+            'category_id' => $category->id,
+            'type' => 'expense',
+            'amount' => 38.91,
+            'occurred_at' => "{$yesterdayStr} 18:00:00",
+            'merchant' => 'Shop',
+            'source' => 'manual',
+        ]);
+
+        $newRes = $this->withToken($token)->getJson("/api/ledgers/{$newLedger->id}/dashboard?days=30");
+        $newRes->assertStatus(200)
+            ->assertJsonPath('data.trend_meta.mode', 'from_first_day')
+            ->assertJsonPath('data.trend_meta.actual_days', 2)
+            ->assertJsonPath('data.trend_meta.start_date', $yesterdayStr)
+            ->assertJsonCount(2, 'data.trend')
+            ->assertJsonPath('data.trend.0.date', $yesterdayStr);
+
+        // 2. Completely empty ledger
+        $emptyLedger = Ledger::create([
+            'owner_id' => $owner->id,
+            'name' => 'Empty Ledger',
+            'currency' => 'CNY',
+        ]);
+        $emptyLedger->members()->create(['user_id' => $owner->id, 'role' => 'owner']);
+        $emptyRes = $this->withToken($token)->getJson("/api/ledgers/{$emptyLedger->id}/dashboard?days=30");
+        $emptyRes->assertStatus(200)
+            ->assertJsonPath('data.trend_meta.mode', 'empty')
+            ->assertJsonPath('data.trend_meta.actual_days', 0)
+            ->assertJsonCount(0, 'data.trend');
+
+        // 3. Historical-only ledger (1 transaction 60 days ago)
+        $histLedger = Ledger::create([
+            'owner_id' => $owner->id,
+            'name' => 'Historical Ledger',
+            'currency' => 'CNY',
+        ]);
+        $histLedger->members()->create(['user_id' => $owner->id, 'role' => 'owner']);
+        $histDateStr = Carbon::today()->subDays(60)->toDateString();
+        Transaction::create([
+            'ledger_id' => $histLedger->id,
+            'created_by' => $owner->id,
+            'account_id' => $account->id,
+            'category_id' => $category->id,
+            'type' => 'expense',
+            'amount' => 120.00,
+            'occurred_at' => "{$histDateStr} 10:00:00",
+            'merchant' => 'Old Shop',
+            'source' => 'manual',
+        ]);
+        $histRes = $this->withToken($token)->getJson("/api/ledgers/{$histLedger->id}/dashboard?days=30");
+        $histRes->assertStatus(200)
+            ->assertJsonPath('data.trend_meta.mode', 'historical_fallback')
+            ->assertJsonPath('data.trend_meta.actual_days', 1)
+            ->assertJsonPath('data.trend_meta.start_date', $histDateStr)
+            ->assertJsonPath('data.trend_meta.end_date', $histDateStr)
+            ->assertJsonCount(1, 'data.trend');
+    }
 }

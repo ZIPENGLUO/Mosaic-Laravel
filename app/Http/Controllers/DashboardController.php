@@ -16,15 +16,66 @@ class DashboardController extends Controller
         $days = (int) ($data['days'] ?? 30);
         $today = Carbon::today();
         $end = $today->copy()->addDay();
-        $start = $today->copy()->subDays($days - 1);
-        $rows = $ledger->transactions()->where('occurred_at', '>=', $start)->where('occurred_at', '<', $end)
+        $requestedStart = $today->copy()->subDays($days - 1);
+        $rows = $ledger->transactions()->where('occurred_at', '>=', $requestedStart)->where('occurred_at', '<', $end)
             ->selectRaw('DATE(occurred_at) as day, type, SUM(amount) as total')->groupByRaw('DATE(occurred_at), type')->get();
         $totals = [];
         foreach ($rows as $row) { $totals[$row->day][$row->type] = (float) $row->total; }
+
         $trend = [];
-        for ($date = $start->copy(); $date->lt($end); $date->addDay()) {
-            $key = $date->toDateString();
-            $trend[] = ['date' => $key, 'income' => $totals[$key]['income'] ?? 0, 'expense' => $totals[$key]['expense'] ?? 0];
+        $trendMeta = [
+            'mode' => 'window',
+            'requested_days' => $days,
+            'actual_days' => 0,
+            'start_date' => null,
+            'end_date' => null,
+        ];
+
+        if (! empty($totals)) {
+            $activeDays = array_keys($totals);
+            sort($activeDays);
+            $firstActiveDay = Carbon::parse($activeDays[0])->startOfDay();
+            if ($firstActiveDay->gt($requestedStart)) {
+                $effectiveStart = $firstActiveDay;
+                $trendMeta['mode'] = 'from_first_day';
+            } else {
+                $effectiveStart = $requestedStart;
+                $trendMeta['mode'] = 'window';
+            }
+            for ($date = $effectiveStart->copy(); $date->lt($end); $date->addDay()) {
+                $key = $date->toDateString();
+                $trend[] = ['date' => $key, 'income' => $totals[$key]['income'] ?? 0, 'expense' => $totals[$key]['expense'] ?? 0];
+            }
+        } else {
+            $latestTxAt = $ledger->transactions()->where('occurred_at', '<', $end)->max('occurred_at');
+            if ($latestTxAt) {
+                $anchorEnd = Carbon::parse($latestTxAt)->startOfDay()->addDay();
+                $anchorStart = $anchorEnd->copy()->subDays($days);
+                $histRows = $ledger->transactions()->where('occurred_at', '>=', $anchorStart)->where('occurred_at', '<', $anchorEnd)
+                    ->selectRaw('DATE(occurred_at) as day, type, SUM(amount) as total')->groupByRaw('DATE(occurred_at), type')->get();
+                $histTotals = [];
+                foreach ($histRows as $row) { $histTotals[$row->day][$row->type] = (float) $row->total; }
+                if (! empty($histTotals)) {
+                    $histDays = array_keys($histTotals);
+                    sort($histDays);
+                    $effectiveStart = Carbon::parse($histDays[0])->startOfDay();
+                    $trendMeta['mode'] = 'historical_fallback';
+                    for ($date = $effectiveStart->copy(); $date->lt($anchorEnd); $date->addDay()) {
+                        $key = $date->toDateString();
+                        $trend[] = ['date' => $key, 'income' => $histTotals[$key]['income'] ?? 0, 'expense' => $histTotals[$key]['expense'] ?? 0];
+                    }
+                } else {
+                    $trendMeta['mode'] = 'empty';
+                }
+            } else {
+                $trendMeta['mode'] = 'empty';
+            }
+        }
+
+        $trendMeta['actual_days'] = count($trend);
+        if (! empty($trend)) {
+            $trendMeta['start_date'] = $trend[0]['date'];
+            $trendMeta['end_date'] = $trend[count($trend) - 1]['date'];
         }
         $month = $ledger->transactions()->where('occurred_at', '>=', $today->copy()->startOfMonth())->where('occurred_at', '<', $end);
         $income = (float) (clone $month)->where('type', 'income')->sum('amount');
@@ -47,7 +98,7 @@ class DashboardController extends Controller
         return response()->json(['code' => 200, 'message' => 'success', 'data' => [
             'currency' => $ledger->currency, 'summary' => ['income' => $income, 'expense' => $expense, 'net' => round($income - $expense, 2)],
             'today' => $todaySummary,
-            'trend' => $trend, 'categories' => $categories, 'recent' => $recent,
+            'trend' => $trend, 'trend_meta' => $trendMeta, 'categories' => $categories, 'recent' => $recent,
             'budget' => $budget,
         ]]);
     }
