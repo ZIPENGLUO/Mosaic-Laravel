@@ -188,8 +188,8 @@ class TransactionController extends Controller
             return $this->ledgerNotFound();
         }
 
-        // 用关联查找：自动限定在本账本内，跨账本的 txId 天然 404
-        $tx = $ledger->transactions()
+        // 限定在本账本可见范围内（共享团队账本含成员授权后的个人流水），其余跨账本 txId 仍 404
+        $tx = $ledger->effectiveTransactions()
             ->with([
                 'account:id,name,type',
                 'category:id,name,parent_id,type',
@@ -202,8 +202,11 @@ class TransactionController extends Controller
             return $this->transactionNotFound();
         }
 
+        $payload = $tx->toArray();
+        $payload['from_personal_sync'] = (int) $tx->ledger_id !== (int) $ledger->id;
+
         return response()->json([
-            'code' => 200, 'message' => 'success', 'data' => $tx,
+            'code' => 200, 'message' => 'success', 'data' => $payload,
         ]);
     }
 

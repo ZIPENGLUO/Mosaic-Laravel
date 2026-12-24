@@ -25,43 +25,87 @@ class Ledger extends Model
         return $this->type === 'team' && (bool) $this->is_shared;
     }
 
+    /** 请求内缓存：同一个 Ledger 实例只查一次成员授权与个人账本映射 */
+    protected ?array $syncScopeCache = null;
+
     /**
-     * 共享团队账本（type=team 且 is_shared=true）返回 [本账本 ID + 已授权同步成员的个人账本 ID]；
-     * 个人账本或非共享团队/项目账本严格隔离，仅返回 [本账本 ID]。
+     * 共享团队账本中，已授权成员的个人账本及其授权起始时间：[个人账本 ID => 授权时间 | null]。
+     * 个人账本或非共享团队/项目账本严格隔离，返回空数组。
+     *
+     * @return array<int, ?string>
+     */
+    public function personalSyncScopes(): array
+    {
+        if ($this->syncScopeCache !== null) {
+            return $this->syncScopeCache;
+        }
+
+        if (! $this->isSharedTeam()) {
+            return $this->syncScopeCache = [];
+        }
+
+        // user_id => 授权时间
+        $consents = $this->members()
+            ->where('sync_personal', true)
+            ->pluck('sync_consented_at', 'user_id')
+            ->all();
+
+        if (empty($consents)) {
+            return $this->syncScopeCache = [];
+        }
+
+        $scopes = [];
+        $personalLedgers = self::query()
+            ->where('type', 'personal')
+            ->whereIn('owner_id', array_keys($consents))
+            ->get(['id', 'owner_id']);
+
+        foreach ($personalLedgers as $personal) {
+            $since = $consents[$personal->owner_id] ?? null;
+            $scopes[(int) $personal->id] = $since ? (string) $since : null;
+        }
+
+        return $this->syncScopeCache = $scopes;
+    }
+
+    /**
+     * 参与汇总的账本 ID：[本账本 ID + 已授权成员的个人账本 ID]。
      *
      * @return int[]
      */
     public function effectiveLedgerIds(): array
     {
-        if (! $this->isSharedTeam()) {
-            return [(int) $this->id];
-        }
-
-        $syncedUserIds = $this->members()
-            ->where('sync_personal', true)
-            ->pluck('user_id')
-            ->all();
-
-        if (empty($syncedUserIds)) {
-            return [(int) $this->id];
-        }
-
-        $personalLedgerIds = self::query()
-            ->where('type', 'personal')
-            ->whereIn('owner_id', $syncedUserIds)
-            ->pluck('id')
-            ->map(static fn ($id) => (int) $id)
-            ->all();
-
-        return array_values(array_unique(array_merge([(int) $this->id], $personalLedgerIds)));
+        return array_values(array_unique(array_merge(
+            [(int) $this->id],
+            array_keys($this->personalSyncScopes())
+        )));
     }
 
     /**
-     * 动态汇总流水查询器（零物理复制）：供列表、看板、日历、统计与预算统一复用。
+     * 动态汇总流水查询器（零物理复制）：供列表、详情、看板、日历、统计与预算统一复用。
+     * 成员个人账本的流水只汇总「授权之后发生」的部分（occurred_at >= sync_consented_at），
+     * 加入共享账本之前的历史个人收支不会被公开。
      */
     public function effectiveTransactions()
     {
-        return Transaction::query()->whereIn('transactions.ledger_id', $this->effectiveLedgerIds());
+        $ledgerId = (int) $this->id;
+        $scopes = $this->personalSyncScopes();
+
+        if (empty($scopes)) {
+            return Transaction::query()->where('transactions.ledger_id', $ledgerId);
+        }
+
+        return Transaction::query()->where(static function ($q) use ($ledgerId, $scopes) {
+            $q->where('transactions.ledger_id', $ledgerId);
+            foreach ($scopes as $personalId => $since) {
+                $q->orWhere(static function ($w) use ($personalId, $since) {
+                    $w->where('transactions.ledger_id', $personalId);
+                    if ($since !== null) {
+                        $w->where('transactions.occurred_at', '>=', $since);
+                    }
+                });
+            }
+        });
     }
 
     /** 账本所有者：ledgers.owner_id → users.id（唯一能改/删账本本身的人） */

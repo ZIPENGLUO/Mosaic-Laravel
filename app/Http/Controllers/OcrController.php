@@ -467,11 +467,17 @@ class OcrController extends Controller
             return $err;
         }
 
-        $attachment = Attachment::query()
-            ->where('ledger_id', $ledger->id)
-            ->find($attachmentId);
+        $attachment = Attachment::query()->find($attachmentId);
 
-        if (! $attachment) {
+        // 本账本自己的附件直接放行；共享团队账本里，成员授权同步的个人流水附件也可查看
+        // （只读：能看到这条流水就能看它的票据原图；重新识别/删除仍严格限定本账本）
+        $visible = $attachment && (
+            (int) $attachment->ledger_id === (int) $ledger->id
+            || ($attachment->transaction_id !== null
+                && $ledger->effectiveTransactions()->whereKey($attachment->transaction_id)->exists())
+        );
+
+        if (! $visible) {
             return $this->fail(404, '票据附件不存在');
         }
 
