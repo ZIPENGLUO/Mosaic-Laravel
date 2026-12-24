@@ -24,7 +24,7 @@ class CalendarController extends Controller
         $start = Carbon::createFromFormat('Y-m-d', $month.'-01')->startOfDay();
         $end = $start->copy()->endOfMonth();
 
-        $records = $ledger->transactions()
+        $records = $ledger->effectiveTransactions()
             ->whereBetween('occurred_at', [$start, $end])
             ->with([
                 'account:id,name,type',
@@ -126,7 +126,7 @@ class CalendarController extends Controller
             ];
         }
 
-        $availableMonths = $ledger->transactions()
+        $availableMonths = $ledger->effectiveTransactions()
             ->selectRaw("DATE_FORMAT(occurred_at, '%Y-%m') as ym")
             ->groupByRaw("DATE_FORMAT(occurred_at, '%Y-%m')")
             ->orderByDesc('ym')

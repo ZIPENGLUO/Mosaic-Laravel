@@ -14,13 +14,25 @@ class InvitationController extends Controller
             $ledger = Ledger::whereKey($id)->lockForUpdate()->first();
             abort_unless($ledger, 404, '账本不存在');
             abort_unless($ledger->owner_id === auth()->id(), 403, '只有所有者可以邀请成员');
+            abort_if($ledger->type === 'personal', 422, '个人账本不支持邀请成员，请使用团队账本');
             $data = $request->validate(['email' => 'required|email']);
             $user = User::where('email', $data['email'])->first();
             abort_unless($user, 422, '该邮箱尚未注册');
             abort_if($user->id === auth()->id() || $ledger->hasMember($user->id), 422, '该用户已经是账本成员');
             abort_if(Invitation::where('ledger_id', $ledger->id)->where('invitee_id', $user->id)->where('status', 'pending')->where('expires_at', '>', now())->exists(), 422, '已有待处理邀请');
             $invitation = Invitation::create(['ledger_id' => $ledger->id, 'inviter_id' => auth()->id(), 'invitee_id' => $user->id, 'status' => 'pending', 'expires_at' => now()->addDays(7)]);
-            Notification::create(['user_id' => $user->id, 'invitation_id' => $invitation->id, 'type' => 'ledger_invitation', 'status' => 'pending', 'data' => ['title' => auth()->user()->name . '邀请你加入「' . $ledger->name . '」', 'ledger_name' => $ledger->name]]);
+            Notification::create([
+                'user_id' => $user->id,
+                'invitation_id' => $invitation->id,
+                'type' => 'ledger_invitation',
+                'status' => 'pending',
+                'data' => [
+                    'title' => auth()->user()->name . '邀请你加入「' . $ledger->name . '」',
+                    'ledger_name' => $ledger->name,
+                    'ledger_type' => $ledger->type,
+                    'is_shared' => (bool) $ledger->is_shared,
+                ],
+            ]);
             ActivityLogService::record($ledger->id, 'member.invite', "向 {$user->email} 发送账本协作邀请", 'invitation', $invitation->id);
             return response()->json(['code' => 200, 'message' => '邀请已发送', 'data' => $invitation]);
         });
@@ -28,8 +40,11 @@ class InvitationController extends Controller
 
     public function respond(Request $request, $id)
     {
-        $data = $request->validate(['action' => 'required|in:accept,reject']);
-        return DB::transaction(function () use ($id, $data) {
+        $data = $request->validate([
+            'action' => 'required|in:accept,reject',
+            'agree_sync' => 'sometimes|boolean',
+        ]);
+        return DB::transaction(function () use ($id, $data, $request) {
             // 与创建邀请、角色修改保持相同锁顺序：先账本再邀请。
             $candidate = Invitation::where('invitee_id', auth()->id())->findOrFail($id);
             $ledger = Ledger::whereKey($candidate->ledger_id)->lockForUpdate()->firstOrFail();
@@ -37,7 +52,18 @@ class InvitationController extends Controller
             abort_unless($invitation->status === 'pending', 422, '邀请已经处理');
             abort_if($invitation->expires_at->isPast(), 422, '邀请已过期');
             if ($data['action'] === 'accept') {
-                $ledger->members()->firstOrCreate(['user_id' => auth()->id()], ['role' => 'member']);
+                $requiresSyncConsent = $ledger->isSharedTeam();
+                if ($requiresSyncConsent) {
+                    abort_unless($request->boolean('agree_sync'), 422, '加入共享团队账本前，请先同意个人收支自动汇总协议');
+                }
+                $ledger->members()->firstOrCreate(
+                    ['user_id' => auth()->id()],
+                    [
+                        'role' => 'member',
+                        'sync_personal' => $requiresSyncConsent,
+                        'sync_consented_at' => $requiresSyncConsent ? now() : null,
+                    ]
+                );
             }
             $invitation->update(['status' => $data['action'] === 'accept' ? 'accepted' : 'rejected']);
             Notification::where('invitation_id', $id)->where('user_id', auth()->id())->update(['status' => 'handled']);

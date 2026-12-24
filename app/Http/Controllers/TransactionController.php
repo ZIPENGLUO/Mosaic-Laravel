@@ -38,7 +38,7 @@ class TransactionController extends Controller
             return $this->ledgerNotFound();
         }
 
-        $query = $ledger->transactions()
+        $query = $ledger->effectiveTransactions()
             // 预加载关联，避免 N+1
             ->with([
                 'account:id,name,type',
@@ -55,11 +55,18 @@ class TransactionController extends Controller
             ->orderByDesc('id')
             ->paginate($perPage);
 
+        $payload = $paginator->toArray();
+        $ledgerId = (int) $ledger->id;
+        $payload['data'] = array_map(static function (array $row) use ($ledgerId): array {
+            $row['from_personal_sync'] = ((int) ($row['ledger_id'] ?? $ledgerId)) !== $ledgerId;
+            return $row;
+        }, $payload['data'] ?? []);
+
         return response()->json([
             'code' => 200,
             'message' => 'success',
             // data.data = 当页列表；data.total / current_page / last_page 供分页组件使用
-            'data' => $paginator->toArray(),
+            'data' => $payload,
         ]);
     }
 
@@ -78,7 +85,7 @@ class TransactionController extends Controller
             return $this->fail(403, '你不是该账本成员，无权访问');
         }
 
-        $query = $ledger->transactions()
+        $query = $ledger->effectiveTransactions()
             ->with([
                 'account:id,name,type',
                 'category:id,name,parent_id,type',

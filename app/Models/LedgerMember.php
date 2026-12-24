@@ -23,7 +23,12 @@ class LedgerMember extends Model
     use HasFactory;
 
     /** ledger_id 由关联创建时自动写入，不接受客户端传入 */
-    protected $fillable = ['user_id', 'role'];
+    protected $fillable = ['user_id', 'role', 'sync_personal', 'sync_consented_at'];
+
+    protected $casts = [
+        'sync_personal' => 'boolean',
+        'sync_consented_at' => 'datetime',
+    ];
 
     /** 所属账本：ledger_members.ledger_id → ledgers.id */
     public function ledger()

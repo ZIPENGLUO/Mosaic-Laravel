@@ -27,13 +27,13 @@ class BudgetService
             $daysRemaining = 0;
         }
 
-        $expenseBase = $ledger->transactions()
+        $expenseBase = $ledger->effectiveTransactions()
             ->where('transactions.type', 'expense')
             ->where('transactions.occurred_at', '>=', $start)
             ->where('transactions.occurred_at', '<', $end);
 
         $totalSpent = round((float) (clone $expenseBase)->sum('transactions.amount'), 2);
-        $totalIncome = round((float) $ledger->transactions()
+        $totalIncome = round((float) $ledger->effectiveTransactions()
             ->where('transactions.type', 'income')
             ->where('transactions.occurred_at', '>=', $start)
             ->where('transactions.occurred_at', '<', $end)

@@ -32,7 +32,7 @@ class AnalyticsController extends Controller
         $memberId = isset($data['member_id']) ? (int) $data['member_id'] : null;
         $currentYear = Carbon::now()->year;
 
-        $txYears = $ledger->transactions()
+        $txYears = $ledger->effectiveTransactions()
             ->selectRaw('YEAR(occurred_at) as yr')
             ->groupByRaw('YEAR(occurred_at)')
             ->orderByDesc('yr')
@@ -66,7 +66,7 @@ class AnalyticsController extends Controller
             $dateRangeLabel = $dimension === 'quarter' ? "{$year}年 Q1 - Q4" : "{$year}年 1月 - 12月";
         }
 
-        $filteredQuery = $ledger->transactions()->whereBetween('occurred_at', [$start, $end]);
+        $filteredQuery = $ledger->effectiveTransactions()->whereBetween('occurred_at', [$start, $end]);
         if ($memberId) {
             $filteredQuery->where('created_by', $memberId);
         }
@@ -232,7 +232,7 @@ class AnalyticsController extends Controller
             ])->all();
         }
 
-        $memberTotals = $ledger->transactions()
+        $memberTotals = $ledger->effectiveTransactions()
             ->whereBetween('occurred_at', [$start, $end])
             ->where('type', 'expense')
             ->selectRaw('created_by, SUM(amount) as total, COUNT(*) as cnt')
@@ -240,7 +240,7 @@ class AnalyticsController extends Controller
             ->get()
             ->keyBy('created_by');
 
-        $memberCategoryRows = $ledger->transactions()
+        $memberCategoryRows = $ledger->effectiveTransactions()
             ->whereBetween('occurred_at', [$start, $end])
             ->where('transactions.type', 'expense')
             ->leftJoin('categories as c', 'c.id', '=', 'transactions.category_id')

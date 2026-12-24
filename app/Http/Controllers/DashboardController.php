@@ -17,7 +17,7 @@ class DashboardController extends Controller
         $today = Carbon::today();
         $end = $today->copy()->addDay();
         $requestedStart = $today->copy()->subDays($days - 1);
-        $rows = $ledger->transactions()->where('occurred_at', '>=', $requestedStart)->where('occurred_at', '<', $end)
+        $rows = $ledger->effectiveTransactions()->where('occurred_at', '>=', $requestedStart)->where('occurred_at', '<', $end)
             ->selectRaw('DATE(occurred_at) as day, type, SUM(amount) as total')->groupByRaw('DATE(occurred_at), type')->get();
         $totals = [];
         foreach ($rows as $row) { $totals[$row->day][$row->type] = (float) $row->total; }
@@ -47,11 +47,11 @@ class DashboardController extends Controller
                 $trend[] = ['date' => $key, 'income' => $totals[$key]['income'] ?? 0, 'expense' => $totals[$key]['expense'] ?? 0];
             }
         } else {
-            $latestTxAt = $ledger->transactions()->where('occurred_at', '<', $end)->max('occurred_at');
+            $latestTxAt = $ledger->effectiveTransactions()->where('occurred_at', '<', $end)->max('occurred_at');
             if ($latestTxAt) {
                 $anchorEnd = Carbon::parse($latestTxAt)->startOfDay()->addDay();
                 $anchorStart = $anchorEnd->copy()->subDays($days);
-                $histRows = $ledger->transactions()->where('occurred_at', '>=', $anchorStart)->where('occurred_at', '<', $anchorEnd)
+                $histRows = $ledger->effectiveTransactions()->where('occurred_at', '>=', $anchorStart)->where('occurred_at', '<', $anchorEnd)
                     ->selectRaw('DATE(occurred_at) as day, type, SUM(amount) as total')->groupByRaw('DATE(occurred_at), type')->get();
                 $histTotals = [];
                 foreach ($histRows as $row) { $histTotals[$row->day][$row->type] = (float) $row->total; }
@@ -77,7 +77,7 @@ class DashboardController extends Controller
             $trendMeta['start_date'] = $trend[0]['date'];
             $trendMeta['end_date'] = $trend[count($trend) - 1]['date'];
         }
-        $month = $ledger->transactions()->where('occurred_at', '>=', $today->copy()->startOfMonth())->where('occurred_at', '<', $end);
+        $month = $ledger->effectiveTransactions()->where('occurred_at', '>=', $today->copy()->startOfMonth())->where('occurred_at', '<', $end);
         $income = (float) (clone $month)->where('type', 'income')->sum('amount');
         $expense = (float) (clone $month)->where('type', 'expense')->sum('amount');
         $categories = (clone $month)->where('transactions.type', 'expense')
@@ -86,8 +86,8 @@ class DashboardController extends Controller
             ->selectRaw("COALESCE(p.id, c.id, 0) as category_key, COALESCE(p.name, c.name, '未分类') as name, SUM(transactions.amount) as total")
             ->groupByRaw("COALESCE(p.id, c.id, 0), COALESCE(p.name, c.name, '未分类')")
             ->orderByDesc('total')->get()->map(fn ($c) => ['name' => $c->name, 'value' => (float) $c->total]);
-        $recent = $ledger->transactions()->where('occurred_at', '<', $end)->with('creator:id,name')->orderByDesc('occurred_at')->orderByDesc('id')->limit(6)->get();
-        $todayQuery = $ledger->transactions()->where('occurred_at', '>=', $today)->where('occurred_at', '<', $end);
+        $recent = $ledger->effectiveTransactions()->where('occurred_at', '<', $end)->with('creator:id,name')->orderByDesc('occurred_at')->orderByDesc('id')->limit(6)->get();
+        $todayQuery = $ledger->effectiveTransactions()->where('occurred_at', '>=', $today)->where('occurred_at', '<', $end);
         $todaySummary = [
             'count' => (clone $todayQuery)->count(),
             'expense' => (float) (clone $todayQuery)->where('type', 'expense')->sum('amount'),

@@ -74,26 +74,35 @@ class LedgerController extends Controller
         $data = $request->validate([
             'name' => 'required|string|max:100',
             'currency' => 'nullable|string|size:3',
+            'type' => 'sometimes|in:personal,team',
+            'is_shared' => 'sometimes|boolean',
         ]);
 
-        $ledger = DB::transaction(function () use ($data, $user) {
+        $type = $data['type'] ?? 'personal';
+        $isShared = $type === 'team' ? (bool) ($data['is_shared'] ?? false) : false;
+
+        $ledger = DB::transaction(function () use ($data, $user, $type, $isShared) {
             $ledger = Ledger::create([
                 'name' => $data['name'],
                 'currency' => $data['currency'] ?? 'CNY',
                 'owner_id' => $user->id,          // 归属由后端决定，不信客户端
+                'type' => $type,
+                'is_shared' => $isShared,
             ]);
 
-            // 所有者同时写入成员表：这样"查账本成员"一条 SQL 就能拿到全部人
+            // 所有者同时写入成员表；若为共享团队账本，创建者默认已授权汇总个人收支
             $ledger->members()->create([
                 'user_id' => $user->id,
                 'role' => 'owner',
+                'sync_personal' => $isShared,
+                'sync_consented_at' => $isShared ? now() : null,
             ]);
 
             return $ledger;
         });
 
         return response()->json([
-            'code' => 200, 'message' => '账本创建成功', 'data' => $ledger,
+            'code' => 200, 'message' => '账本创建成功', 'data' => $ledger->loadCount('members'),
         ]);
     }
 
@@ -116,12 +125,24 @@ class LedgerController extends Controller
         $data = $request->validate([
             'name' => 'sometimes|string|max:100',
             'currency' => 'sometimes|string|size:3',
+            'type' => 'sometimes|in:personal,team',
+            'is_shared' => 'sometimes|boolean',
         ]);
+
+        $nextType = $data['type'] ?? $ledger->type;
+        if ($nextType === 'personal' && $ledger->members()->count() > 1) {
+            return response()->json([
+                'code' => 422, 'message' => '当前账本已有其他成员，无法改为个人账本',
+            ], 422);
+        }
+        if ($nextType === 'personal') {
+            $data['is_shared'] = false;
+        }
 
         $ledger->update($data);
 
         return response()->json([
-            'code' => 200, 'message' => '账本修改成功', 'data' => $ledger,
+            'code' => 200, 'message' => '账本修改成功', 'data' => $ledger->loadCount('members'),
         ]);
     }
 
